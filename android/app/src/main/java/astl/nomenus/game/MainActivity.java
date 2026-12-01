@@ -16,10 +16,6 @@ import android.view.View;
  */
 public class MainActivity extends Activity implements SurfaceHolder.Callback, Host.SafeArea {
 
-    static {
-        System.loadLibrary("nomenus");
-    }
-
     private SurfaceView surfaceView;
 
     // ---- Rust 侧入口 ----
@@ -38,6 +34,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ho
     /** 全部手指丢失（ACTION_CANCEL / 切后台）。 */
     private static native void nativeClearPointers();
 
+    /** 私有目录，`/so` 热更落盘用。 */
+    private static native void nativeSetPaths(String filesDir);
+
     /** 收一批字节，交给 Rust 处理，返回要写回去的字节。协议由 Rust 认识。 */
     static native byte[] nativeServe(byte[] request);
 
@@ -46,7 +45,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ho
         super.onCreate(savedInstanceState);
 
         Host.applyFullscreen(this);
-        DebugServer.start();
+
+        nativeSetPaths(getFilesDir().getAbsolutePath());
+        if (BuildConfig.DEBUG) {
+            DebugServer.start();
+        }
 
         surfaceView = new SurfaceView(this);
         surfaceView.getHolder().addCallback(this);
@@ -61,7 +64,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ho
                 visibility -> {
                     if ((visibility & View.SYSTEM_UI_FLAG_FULLSCREEN) == 0) {
                         Host.applyFullscreen(this);
-        DebugServer.start();
                     }
                 });
     }
@@ -71,7 +73,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ho
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
             Host.applyFullscreen(this);
-        DebugServer.start();
         }
     }
 

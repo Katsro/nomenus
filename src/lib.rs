@@ -21,7 +21,7 @@ mod cozette;
 mod script;
 
 use ash::vk;
-use jni::objects::{JByteArray, JClass, JObject};
+use jni::objects::{JByteArray, JClass, JObject, JString};
 use jni::sys::{jboolean, jbyteArray, jfloat, jint, jobject};
 use jni::JNIEnv;
 
@@ -322,6 +322,7 @@ pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativeSurfaceCreated(
         return;
     }
 
+    logi!("native stamp {STAMP}");
     let (w, h) = (width.max(1) as u32, height.max(1) as u32);
     let win_addr = win as usize;
     let (tx, rx) = mpsc::channel();
@@ -424,36 +425,78 @@ fn run_line(src: &str) -> String {
     out
 }
 
+/// 构建戳：CI 注入，用来确认手机上跑的是哪一次构建（热更验证靠它）。
+const STAMP: &str = match option_env!("NOMENUS_STAMP") {
+    Some(v) => v,
+    None => "dev",
+};
+
+/// 调试通道的令牌。只在 debug 构建启动服务器，release 里这个端口不存在。
+const DEBUG_TOKEN: &str = "nls-7f3a91c2";
+/// 热更下来的库，下次启动由 App 优先加载。
+const HOT_LIB: &str = "libgame.so";
+
+/// 私有目录，由宿主在启动时给一次。
+static FILES_DIR: Mutex<Option<String>> = Mutex::new(None);
+
+fn authed(token: &str) -> bool {
+    token == DEBUG_TOKEN
+}
+
 /// 一次最小 HTTP 往返。宿主只搬字节，协议在这里认。
 fn http_serve(req: &[u8]) -> Vec<u8> {
-    let text = String::from_utf8_lossy(req);
-    let mut head = text.split("\r\n");
-    let request = head.next().unwrap_or("");
+    let split = req.windows(4).position(|w| w == b"\r\n\r\n");
+    let (head, body) = match split {
+        Some(i) => (&req[..i], &req[i + 4..]),
+        None => (req, &[][..]),
+    };
+
+    let head = String::from_utf8_lossy(head);
+    let mut lines = head.split("\r\n");
+    let request = lines.next().unwrap_or("");
     let mut parts = request.split(' ');
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("/");
 
-    let mut body_len = 0usize;
-    for line in head {
-        if line.is_empty() {
-            break;
-        }
-        if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-            body_len = v.trim().parse().unwrap_or(0);
+    let mut token = String::new();
+    for line in lines {
+        let lower = line.to_ascii_lowercase();
+        if let Some(v) = lower.strip_prefix("x-token:") {
+            token = v.trim().to_string();
         }
     }
-    let body_at = text.find("\r\n\r\n").map(|i| i + 4).unwrap_or(text.len());
-    let body: String = text
-        .get(body_at..)
-        .unwrap_or("")
-        .chars()
-        .take(body_len)
-        .collect();
 
     let (code, payload) = match (method, path) {
-        ("GET", p) if p.starts_with("/readout") => (200, take_readouts()),
-        ("POST", p) if p.starts_with("/cmd") => (200, run_line(body.trim())),
         ("GET", p) if p.starts_with("/ping") => (200, "nomenus alive\n".to_string()),
+        ("GET", p) if p.starts_with("/readout") => (200, take_readouts()),
+        ("POST", p) if p.starts_with("/cmd") => {
+            if !authed(&token) {
+                (403, "forbidden\n".to_string())
+            } else {
+                let src = String::from_utf8_lossy(body);
+                (200, run_line(src.trim()))
+            }
+        }
+        ("POST", p) if p.starts_with("/so") => {
+            if !authed(&token) {
+                (403, "forbidden\n".to_string())
+            } else {
+                match install_so(body) {
+                    Ok(msg) => (200, msg),
+                    Err(e) => (400, e),
+                }
+            }
+        }
+        ("DELETE", p) if p.starts_with("/so") => {
+            if !authed(&token) {
+                (403, "forbidden\n".to_string())
+            } else {
+                match remove_so() {
+                    Ok(msg) => (200, msg),
+                    Err(e) => (400, e),
+                }
+            }
+        }
         _ => (404, "no such path\n".to_string()),
     };
 
@@ -463,6 +506,54 @@ fn http_serve(req: &[u8]) -> Vec<u8> {
     );
     out.push_str(&payload);
     out.into_bytes()
+}
+
+fn hot_lib_path() -> Result<std::path::PathBuf, String> {
+    let dir = FILES_DIR
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .ok_or_else(|| "no files dir\n".to_string())?;
+    Ok(std::path::Path::new(&dir).join(HOT_LIB))
+}
+
+fn install_so(bytes: &[u8]) -> Result<String, String> {
+    if bytes.len() < 4096 {
+        return Err("too small to be a library\n".into());
+    }
+    if &bytes[..4] != b"\x7fELF" {
+        return Err("not an ELF\n".into());
+    }
+    let path = hot_lib_path()?;
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| format!("write: {e}\n"))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("rename: {e}\n"))?;
+    Ok(format!(
+        "ok: {} bytes -> {}\nrestart the app to load it\n",
+        bytes.len(),
+        HOT_LIB
+    ))
+}
+
+fn remove_so() -> Result<String, String> {
+    let path = hot_lib_path()?;
+    let _ = std::fs::remove_file(&path);
+    Ok("ok: hot lib removed\n".to_string())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativeSetPaths(
+    mut env: JNIEnv,
+    _class: JClass,
+    files_dir: JString,
+) {
+    let dir: String = env
+        .get_string(&files_dir)
+        .map(|s| s.into())
+        .unwrap_or_default();
+    if !dir.is_empty() {
+        *FILES_DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
+    }
 }
 
 #[no_mangle]

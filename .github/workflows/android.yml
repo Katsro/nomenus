@@ -49,6 +49,8 @@ jobs:
         run: cargo install cargo-ndk --locked
 
       - name: 编 .so 到 jniLibs
+        env:
+          NOMENUS_STAMP: ${{ github.run_number }}-${{ github.sha }}
         run: |
           cargo ndk -t arm64-v8a -t armeabi-v7a \
             -o android/app/src/main/jniLibs \
