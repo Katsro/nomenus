@@ -6,13 +6,14 @@ import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
-import android.view.WindowManager;
 
 /**
  * 唯一的宿主职责：铺一个全屏 SurfaceView，把 Surface 交给 Rust。
  * 这里不创建任何 EGL / Vulkan 上下文，渲染全部在 Rust(ash) 侧完成。
+ *
+ * 窗口层面的整屏、刘海、安全区都委托给 {@link Host}。
  */
-public class MainActivity extends Activity implements SurfaceHolder.Callback {
+public class MainActivity extends Activity implements SurfaceHolder.Callback, Host.SafeArea {
 
     static {
         System.loadLibrary("nomenus");
@@ -27,36 +28,43 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     private static native void nativeSurfaceDestroyed();
 
+    /** 安全区变化：px，top/left/bottom/right。 */
+    private static native void nativeSafeAreaChanged(int top, int left, int bottom, int right);
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        Host.applyFullscreen(this);
 
         surfaceView = new SurfaceView(this);
         surfaceView.getHolder().addCallback(this);
 
         setContentView(surfaceView);
-        hideSystemUi();
+        Host.installSafeAreaListener(surfaceView, this);
+
+        // 状态栏被系统临时拉出来后，回到沉浸模式
+        getWindow().getDecorView().setOnSystemUiVisibilityChangeListener(
+                visibility -> {
+                    if ((visibility & View.SYSTEM_UI_FLAG_FULLSCREEN) == 0) {
+                        Host.applyFullscreen(this);
+                    }
+                });
     }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
-            hideSystemUi();
+            Host.applyFullscreen(this);
         }
     }
 
-    private void hideSystemUi() {
-        View decor = getWindow().getDecorView();
-        decor.setSystemUiVisibility(
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                        | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                        | View.SYSTEM_UI_FLAG_FULLSCREEN);
+    // ---- Host.SafeArea ----
+
+    @Override
+    public void onSafeAreaChanged(int top, int left, int bottom, int right) {
+        nativeSafeAreaChanged(top, left, bottom, right);
     }
 
     // ---- SurfaceHolder.Callback ----

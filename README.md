@@ -20,6 +20,46 @@ src/lib.rs
 Java 侧不打游戏循环、不碰 EGL、不建 Vulkan 上下文，只负责三件事：
 把 Surface 交出去、尺寸变化时通知、销毁时收尸。
 
+## 宿主接口
+
+宿主壳只提供两样东西：**一块铺满物理屏幕的 Surface**，和**安全区**。
+
+### 1. 整屏（`Host.applyFullscreen`）
+
+```java
+window.addFlags(FLAG_FULLSCREEN);
+decor.setSystemUiVisibility(IMMERSIVE_STICKY
+    | LAYOUT_STABLE | LAYOUT_HIDE_NAVIGATION | LAYOUT_FULLSCREEN
+    | HIDE_NAVIGATION | FULLSCREEN);
+```
+
+关键是第三段：`layoutInDisplayCutoutMode`
+- API 30+ → `LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS`
+- API 28/29 → `LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES`
+
+少了它，Surface 只铺到「安全区」边界，刘海两侧会是黑边。
+
+### 2. 安全区（`Host.SafeArea`）
+
+Surface 铺到刘海下面以后，画面有一块会被物理挖掉。宿主把这块量出来，
+通过接口回调交给 Rust：
+
+```java
+public interface SafeArea {
+    void onSafeAreaChanged(int top, int left, int bottom, int right);
+}
+```
+
+MainActivity 实现它并转发到 JNI：
+
+| 方向 | 通道 |
+|---|---|
+| Java → Rust | `nativeSafeAreaChanged(t, l, b, r)` |
+| Rust 侧读取 | `nomenus::safe_area() -> (i32, i32, i32, i32)` |
+
+`systemBars | displayCutout` 的 insets 求和（API 30+），低版本对
+`DisplayCutout` 的各条 safeInset 取 `max`。
+
 ## JNI 契约
 
 | Java | Rust |
@@ -27,6 +67,7 @@ Java 侧不打游戏循环、不碰 EGL、不建 Vulkan 上下文，只负责三
 | `nativeSurfaceCreated(Surface, int w, int h)` | 起渲染线程，建 Vulkan 上下文 |
 | `nativeSurfaceChanged(int w, int h)` | 发 `Resize`，重建交换链 |
 | `nativeSurfaceDestroyed()` | 发 `Quit`，join 线程，释放窗口 |
+| `nativeSafeAreaChanged(t,l,b,r)` | 存进 `SAFE_AREA`，渲染层随时可读 |
 
 `nativeSurfaceDestroyed` 会等渲染线程退出后才返回 —— SurfaceHolder 的
 约定是回调返回前窗口仍有效，所以顺序不能反。

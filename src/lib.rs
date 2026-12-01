@@ -10,6 +10,7 @@
 
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -97,7 +98,8 @@ pub extern "system" fn Java_com_nomenus_MainActivity_nativeSurfaceCreated(
             let _window = WindowGuard(win);
             match Renderer::new(win, w, h) {
                 Ok(mut r) => {
-                    logi!("Vulkan 就绪，开始出帧");
+                    let (st, sl, sb, sr) = safe_area();
+                    logi!("Vulkan 就绪，安全区 {st}/{sl}/{sb}/{sr}，开始出帧");
                     r.run(rx);
                 }
                 Err(e) => loge!("Vulkan 初始化失败: {e}"),
@@ -130,6 +132,61 @@ pub extern "system" fn Java_com_nomenus_MainActivity_nativeSurfaceDestroyed(
     if let Some(ctl) = ctl {
         stop(ctl);
     }
+}
+
+// ---------------------------------------------------------------- 安全区
+
+/// 屏幕被刘海 / 状态栏 / 导航栏吃掉的部分，单位 px。
+///
+/// Surface 现在铺满物理屏幕，被挖掉的那块由 Java 侧量出来喂到这里，
+/// 渲染层要把重要 UI 避开它。
+pub struct SafeArea {
+    v: [AtomicI32; 4], // top, left, bottom, right
+}
+
+impl SafeArea {
+    const fn new() -> Self {
+        Self {
+            v: [const { AtomicI32::new(0) }; 4],
+        }
+    }
+
+    fn set(&self, top: i32, left: i32, bottom: i32, right: i32) {
+        self.v[0].store(top, Ordering::Relaxed);
+        self.v[1].store(left, Ordering::Relaxed);
+        self.v[2].store(bottom, Ordering::Relaxed);
+        self.v[3].store(right, Ordering::Relaxed);
+    }
+
+    /// (top, left, bottom, right)
+    pub fn get(&self) -> (i32, i32, i32, i32) {
+        (
+            self.v[0].load(Ordering::Relaxed),
+            self.v[1].load(Ordering::Relaxed),
+            self.v[2].load(Ordering::Relaxed),
+            self.v[3].load(Ordering::Relaxed),
+        )
+    }
+}
+
+static SAFE_AREA: SafeArea = SafeArea::new();
+
+/// 给渲染代码用：当前安全区。
+pub fn safe_area() -> (i32, i32, i32, i32) {
+    SAFE_AREA.get()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_nomenus_MainActivity_nativeSafeAreaChanged(
+    _env: JNIEnv,
+    _class: JClass,
+    top: i32,
+    left: i32,
+    bottom: i32,
+    right: i32,
+) {
+    SAFE_AREA.set(top, left, bottom, right);
+    logi!("安全区 top={top} left={left} bottom={bottom} right={right}");
 }
 
 struct WindowGuard(*mut c_void);
