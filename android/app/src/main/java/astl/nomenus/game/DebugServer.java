@@ -1,26 +1,26 @@
 package astl.nomenus.game;
 
-import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStreamReader;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.nio.charset.StandardCharsets;
+import java.net.SocketTimeoutException;
 
 /**
- * 本地读数服务器：只绑 127.0.0.1，不对外。
+ * 本地端口转发：只绑 127.0.0.1，把收到的字节原样交给 Rust，再把 Rust 的回包写回去。
  *
- * GET  /readout  取走环形缓冲里的日志（取走即清空）
- * POST /cmd      把请求体当一行 nomilis 执行
- * GET  /ping     探活
- *
- * 用裸 Socket 手写最小 HTTP，不引依赖。
+ * 这里不解析协议、不认识路径、不做路由 —— 那是 Rust 的事。
+ * 「一次请求」按空闲 50ms 或 64 KiB 封顶判定，与协议无关。
  */
 public final class DebugServer {
 
     public static final int PORT = 7431;
+
+    private static final int IDLE_MS = 50;
+    private static final int MAX_BYTES = 65536;
 
     private static volatile boolean running;
 
@@ -41,9 +41,9 @@ public final class DebugServer {
         try (ServerSocket ss = new ServerSocket(PORT, 8, InetAddress.getByName("127.0.0.1"))) {
             while (true) {
                 try (Socket s = ss.accept()) {
-                    handle(s);
+                    serve(s);
                 } catch (IOException ignored) {
-                    // 单个连接出错不影响服务，继续 accept
+                    // 单条连接出错不影响服务
                 }
             }
         } catch (IOException e) {
@@ -51,68 +51,34 @@ public final class DebugServer {
         }
     }
 
-    private static void handle(Socket s) throws IOException {
-        s.setSoTimeout(2000);
-        BufferedReader in = new BufferedReader(
-                new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
+    private static void serve(Socket s) throws IOException {
+        s.setSoTimeout(IDLE_MS);
+        InputStream in = s.getInputStream();
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
 
-        String req = in.readLine();
-        if (req == null) {
+        byte[] chunk = new byte[4096];
+        try {
+            while (buf.size() < MAX_BYTES) {
+                int n = in.read(chunk);
+                if (n < 0) {
+                    break;
+                }
+                buf.write(chunk, 0, n);
+            }
+        } catch (SocketTimeoutException idle) {
+            // 空闲即认为这一批字节收完了
+        }
+
+        if (buf.size() == 0) {
             return;
         }
 
-        int len = 0;
-        String line;
-        while ((line = in.readLine()) != null && !line.isEmpty()) {
-            String lower = line.toLowerCase();
-            if (lower.startsWith("content-length:")) {
-                try {
-                    len = Integer.parseInt(line.substring(15).trim());
-                } catch (NumberFormatException ignored) {
-                    len = 0;
-                }
-            }
+        byte[] resp = MainActivity.nativeServe(buf.toByteArray());
+        if (resp == null) {
+            return;
         }
-
-        String body = "";
-        if (len > 0) {
-            char[] buf = new char[len];
-            int off = 0;
-            while (off < len) {
-                int r = in.read(buf, off, len - off);
-                if (r < 0) {
-                    break;
-                }
-                off += r;
-            }
-            body = new String(buf, 0, off);
-        }
-
-        String[] parts = req.split(" ");
-        String method = parts.length > 0 ? parts[0] : "";
-        String path = parts.length > 1 ? parts[1] : "/";
-
-        int code = 200;
-        String payload;
-        if (path.startsWith("/readout")) {
-            payload = MainActivity.nativeTakeReadouts();
-        } else if (path.startsWith("/cmd") && "POST".equals(method)) {
-            payload = MainActivity.nativeRunLine(body.trim());
-        } else if (path.startsWith("/ping")) {
-            payload = "nomenus alive\n";
-        } else {
-            code = 404;
-            payload = "no such path\n";
-        }
-
-        byte[] b = payload.getBytes(StandardCharsets.UTF_8);
         OutputStream out = s.getOutputStream();
-        String head = "HTTP/1.1 " + code + " OK\r\n"
-                + "Content-Type: text/plain; charset=utf-8\r\n"
-                + "Content-Length: " + b.length + "\r\n"
-                + "Connection: close\r\n\r\n";
-        out.write(head.getBytes(StandardCharsets.US_ASCII));
-        out.write(b);
+        out.write(resp);
         out.flush();
     }
 }

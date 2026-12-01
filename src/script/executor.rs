@@ -90,6 +90,7 @@ impl Executor {
 #[cfg(test)]
 mod tests {
     use crate::script::run_text;
+    use crate::script::executor::Executor;
 
     #[test]
     fn logs_text() {

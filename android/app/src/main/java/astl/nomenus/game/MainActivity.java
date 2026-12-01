@@ -38,11 +38,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ho
     /** 全部手指丢失（ACTION_CANCEL / 切后台）。 */
     private static native void nativeClearPointers();
 
-    /** 取走日志环形缓冲（取走即清空）。 */
-    static native String nativeTakeReadouts();
-
-    /** 把一行 nomilis 执行掉，返回这次的输出。 */
-    static native String nativeRunLine(String line);
+    /** 收一批字节，交给 Rust 处理，返回要写回去的字节。协议由 Rust 认识。 */
+    static native byte[] nativeServe(byte[] request);
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {

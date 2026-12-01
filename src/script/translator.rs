@@ -21,7 +21,14 @@ pub fn text(src: &str) -> Result<Code, String> {
 
         let want = signatures::slot_count(&row.sig);
         let got = st.words.len() - 1;
-        if got != want {
+        // 末尾是文本槽时可以多吃词，其余槽必须一一对上
+        let tail_text = row
+            .sig
+            .slots
+            .last()
+            .map(|s| s.ty == Type::Text)
+            .unwrap_or(false);
+        if got < want || (got > want && !tail_text) {
             return Err(format!(
                 "line {}: ${name} takes {want} slot(s), got {got}",
                 st.line

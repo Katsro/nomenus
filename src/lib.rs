@@ -21,8 +21,8 @@ mod cozette;
 mod script;
 
 use ash::vk;
-use jni::objects::{JClass, JObject, JString};
-use jni::sys::{jboolean, jfloat, jint, jobject, jstring};
+use jni::objects::{JByteArray, JClass, JObject};
+use jni::sys::{jboolean, jbyteArray, jfloat, jint, jobject};
 use jni::JNIEnv;
 
 #[cfg(target_os = "android")]
@@ -402,37 +402,18 @@ pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativeClearPointers(
 }
 
 /// 取走环形缓冲。取走即清空 —— 重复取不会拿到重复行。
-#[no_mangle]
-pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativeTakeReadouts(
-    mut env: JNIEnv,
-    _class: JClass,
-) -> jstring {
-    let text = {
-        let mut ring = LOG_RING.lock().unwrap_or_else(|e| e.into_inner());
-        let out = ring.iter().cloned().collect::<Vec<_>>().join("\n");
-        ring.clear();
-        out
-    };
-    match env.new_string(text) {
-        Ok(s) => s.into_raw(),
-        Err(_) => std::ptr::null_mut(),
-    }
+fn take_readouts() -> String {
+    let mut ring = LOG_RING.lock().unwrap_or_else(|e| e.into_inner());
+    let out = ring.iter().cloned().collect::<Vec<_>>().join("\n");
+    ring.clear();
+    out
 }
 
-/// 跑一行 nomilis。同步执行，返回这次的输出（也进环形缓冲）。
-#[no_mangle]
-pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativeRunLine(
-    mut env: JNIEnv,
-    _class: JClass,
-    line: JString,
-) -> jstring {
-    let src: String = env
-        .get_string(&line)
-        .map(|s| s.into())
-        .unwrap_or_default();
+/// 跑一行 nomilis，返回这次输出（也进环形缓冲）。
+fn run_line(src: &str) -> String {
     let mut vm = DEBUG_VM.lock().unwrap_or_else(|e| e.into_inner());
     let vm = vm.get_or_insert_with(script::executor::Executor::new);
-    let out = match script::run_with(vm, &src) {
+    let out = match script::run_with(vm, src) {
         Ok(r) => r.out,
         Err(e) => format!("error: {e}\n"),
     };
@@ -440,10 +421,62 @@ pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativeRunLine(
     for l in out.lines() {
         ring_push(l);
     }
-    match env.new_string(out) {
-        Ok(s) => s.into_raw(),
-        Err(_) => std::ptr::null_mut(),
+    out
+}
+
+/// 一次最小 HTTP 往返。宿主只搬字节，协议在这里认。
+fn http_serve(req: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(req);
+    let mut head = text.split("\r\n");
+    let request = head.next().unwrap_or("");
+    let mut parts = request.split(' ');
+    let method = parts.next().unwrap_or("");
+    let path = parts.next().unwrap_or("/");
+
+    let mut body_len = 0usize;
+    for line in head {
+        if line.is_empty() {
+            break;
+        }
+        if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            body_len = v.trim().parse().unwrap_or(0);
+        }
     }
+    let body_at = text.find("\r\n\r\n").map(|i| i + 4).unwrap_or(text.len());
+    let body: String = text
+        .get(body_at..)
+        .unwrap_or("")
+        .chars()
+        .take(body_len)
+        .collect();
+
+    let (code, payload) = match (method, path) {
+        ("GET", p) if p.starts_with("/readout") => (200, take_readouts()),
+        ("POST", p) if p.starts_with("/cmd") => (200, run_line(body.trim())),
+        ("GET", p) if p.starts_with("/ping") => (200, "nomenus alive\n".to_string()),
+        _ => (404, "no such path\n".to_string()),
+    };
+
+    let mut out = format!(
+        "HTTP/1.1 {code} OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        payload.as_bytes().len()
+    );
+    out.push_str(&payload);
+    out.into_bytes()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativeServe(
+    env: JNIEnv,
+    _class: JClass,
+    request: jbyteArray,
+) -> jbyteArray {
+    let array = unsafe { JByteArray::from_raw(request) };
+    let bytes = env.convert_byte_array(array).unwrap_or_default();
+    let resp = http_serve(&bytes);
+    env.byte_array_from_slice(&resp)
+        .map(|a| a.into_raw())
+        .unwrap_or(std::ptr::null_mut())
 }
 
 struct WindowGuard(*mut c_void);
