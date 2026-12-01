@@ -1,12 +1,12 @@
-# 计划书 01：移植 eubuleus 的 TLS 脚本层
+# 计划书 01：移植 eubuleus 的 nomilis 脚本层
 
 状态：待拍板，按默认值往下走。
-目标：nomenus 有自己的 `.tls` 脚本层，语法与 eubuleus 一致，能力只覆盖 nomenus 现有的东西。
+目标：nomenus 有自己的 `.nls` 脚本层，语法与 eubuleus 一致，能力只覆盖 nomenus 现有的东西。
 
 ## 一、目标与非目标
 
 **要**：词法、翻译器、签名表、解释器、名字表、管子、存档打印这七件结构完整搬过来，
-语法 100% 兼容 talish，以后加指令只加表行 + 一个 match 臂。
+语法 100% 兼容 nomilis，以后加指令只加表行 + 一个 match 臂。
 
 **不要**：模型、体素、genrule、实体/关节、粒子介质、多语言表、58 格 cfg。
 这些是 eubuleus 的世界观，nomenus 现在一样都没有。搬过来就是 228 行表里 200 行是死的。
@@ -86,10 +86,10 @@ Java 侧要提供（`Host.java`）：
 | `savesDir()` | 公共存档目录绝对路径（优先 app-specific external，免权限） |
 | `listSaves()` | 返回存档文件名列表 |
 | `readText(path)` / `writeText(path, s)` | 存档读写 |
-| `privateDir()` | `filesDir`，放 `config.tls` |
+| `privateDir()` | `filesDir`，放 `config.nls` |
 | `takeOpenUri()` | 冷启动时通过「打开方式」进来的 `content://` URI，读成字节 |
 
-打开方式：给 `.tls` 注册 `ACTION_VIEW` + `intent-filter`，
+打开方式：给 `.nls` 注册 `ACTION_VIEW` + `intent-filter`，
 冷启动与已启动两种情况都要处理（`onNewIntent`）。
 
 ## 七、分步计划
@@ -100,16 +100,16 @@ Java 侧要提供（`Host.java`）：
 | 2 | `translator.rs` 骨架（括号收参数、族校验） | 缺参数/多参数/类型错各有明确报错 |
 | 3 | `executor.rs` 骨架（`set/get/arith/cast/log`） | 能在脚本里算 `(3+4)*2` 并 `$log` |
 | 4 | `book.rs` + `disk.rs`（打印器） | **存→读→逐字相等**的往返测试 |
-| 5 | `tube.rs` + Java 文件接口 + 打开方式 | 手机上点开一个 `.tls` 能执行 |
+| 5 | `tube.rs` + Java 文件接口 + 打开方式 | 手机上点开一个 `.nls` 能执行 |
 
 每步可独立构建，不要求前一步完美。第 4 步的往返测试是硬门槛——打印器和解析器
 必须共用同一张表，不能各写一份。
 
 ## 八、待定项（各有默认值，不反对就按默认走）
 
-**1. 语法要不要 100% 兼容 talish？**
+**1. 语法要不要 100% 兼容 nomilis？**
 默认：**要**。`$` 开头、空格分词、`{}` 折行、`#` 注释、Q16 定点原样保留。
-理由：以后两边的脚本能互拷，而且你已经在用 talish，肌肉记忆不用重建。
+理由：以后两边的脚本能互拷，而且你已经在用 nomilis，肌肉记忆不用重建。
 
 **2. Q16 定点要不要换成 f32？**
 默认：**保留 Q16**。现在 CPU 侧用 f32 更舒服，但一旦光照挪去 compute shader，
@@ -125,6 +125,6 @@ Q16 的整数一致性就是刚需（taly 的 `q16` 相减自带环上近向那�
 默认：**24 条**，只覆盖 nomenus 现有的：
 `log set get del arith cast if judge func load save data tube text cfg`。
 
-**5. 存档扩展名用 `.tls` 还是 `.ntls`？**
-默认：**`.tls`**。和 eubuleus 共用一套，互拷脚本不用改名。冲突风险可接受——
-装了两个引擎的话系统会让用户选。
+**5. 存档扩展名？**
+默认：**`.nls`**。语言叫 nomilis，扩展名跟着走。不与 eubuleus 的 `.tls` 共用，
+互拷脚本改个后缀即可。

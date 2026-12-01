@@ -35,6 +35,8 @@ Android 上的 Vulkan 体素游戏宿主。**Java 只提供三样东西：全屏
 - **versionCode 只能增**：CI 用 `github.run_number`。降级安装会被系统直接拒。
 - **Vulkan 的 NDC 是 y 向下为正**：像素 y 直接 `2y/h - 1`，绝不能写 `1 - ...`（那是 GL 口径，画面上下翻转）。
 - **坐标口径只有一份**：触摸坐标 = Surface 像素 = 着色器里的像素。不引入第二个单位（dp/density 已删除）。
+- **脚本语言叫 nomilis，扩展名 `.nls`**。改名要连同 `signatures` 的族名、存档后缀、
+  Java 侧 `ACTION_VIEW` 的 filter 一起改。
 - **实例 kind 是封闭枚举**：`0` 实心圆 / `1` 摇杆弧 / `2` 摇杆头 / `3` 文字矩形。
   加新类型要同时改 `shaders/ui.frag` 与 Rust 侧的实例组装。
 
