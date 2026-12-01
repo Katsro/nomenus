@@ -21,12 +21,13 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: NDK
+      # ubuntu-latest 自带 Android SDK（ANDROID_HOME 已设好），
+      # 不再用 android-actions/setup-android@v3 —— 它会去装已下架的
+      # "tools" 包，直接 sdkmanager 报 Failed to find package。
+      - name: NDK + platforms
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
+          echo "SDK: $ANDROID_HOME"
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
           sdkmanager "ndk;$NDK_VERSION" "platforms;android-34" "build-tools;34.0.0"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
 
