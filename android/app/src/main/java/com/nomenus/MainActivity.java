@@ -32,9 +32,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ho
     /** 安全区变化：px，top/left/bottom/right。 */
     private static native void nativeSafeAreaChanged(int top, int left, int bottom, int right);
 
-    /** 屏幕密度，Rust 用它把 dp 换算成像素。 */
-    private static native void nativeSetDensity(float density);
-
     /** 一根手指按下/移动（down=true）或抬起（down=false）。坐标是 Surface 像素。 */
     private static native void nativePointer(int id, float x, float y, boolean down);
 
@@ -46,7 +43,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ho
         super.onCreate(savedInstanceState);
 
         Host.applyFullscreen(this);
-        nativeSetDensity(getResources().getDisplayMetrics().density);
 
         surfaceView = new SurfaceView(this);
         surfaceView.getHolder().addCallback(this);
@@ -61,7 +57,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ho
                 visibility -> {
                     if ((visibility & View.SYSTEM_UI_FLAG_FULLSCREEN) == 0) {
                         Host.applyFullscreen(this);
-        nativeSetDensity(getResources().getDisplayMetrics().density);
                     }
                 });
     }
@@ -71,7 +66,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ho
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
             Host.applyFullscreen(this);
-        nativeSetDensity(getResources().getDisplayMetrics().density);
         }
     }
 

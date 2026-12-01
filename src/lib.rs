@@ -35,23 +35,24 @@ const LOG_ERROR: i32 = 6;
 
 /// 普通触点圆的半径（像素）。
 const TOUCH_RADIUS: f32 = 32.0;
-/// 摇杆盘半径（dp）。
-const STICK_RADIUS_DP: f32 = 96.0;
-/// 摇杆边缘小点半径（dp）。
-const KNOB_RADIUS_DP: f32 = 26.0;
+/// 摇杆弧半径（像素）—— 对应 Lua 的 v0±80。
+const ARC_RADIUS: f32 = 80.0;
+/// 弧的描边宽度（像素），随幅度收窄到 15。
+const ARC_STROKE: f32 = 30.0;
+const ARC_STROKE_TAPER: f32 = 15.0;
+/// 边缘点半径（像素），随幅度缩到 25。
+const KNOB_RADIUS: f32 = 40.0;
+const KNOB_TAPER: f32 = 15.0;
+/// 四边形要盖住 弧半径 + 半个描边
+const ARC_OUTER: f32 = ARC_RADIUS + ARC_STROKE * 0.5;
 /// 最多同时跟几根手指（Android 一般 10，留点余量）。
 const MAX_POINTERS: usize = 16;
 /// 实例上限：手指 + 每个摇杆的「环」和「点」。
 const MAX_INSTANCES: usize = MAX_POINTERS + 4;
 
-/// 屏幕密度（×1000 存进原子变量，避免 f32 的 AtomicU32 位操作）。
-static DENSITY_MILLI: AtomicI32 = AtomicI32::new(3000);
 /// 当前 Surface 宽度（像素），用来决定手指落在左半屏还是右半屏。
 static SCREEN_W: AtomicI32 = AtomicI32::new(0);
 
-fn density() -> f32 {
-    DENSITY_MILLI.load(Ordering::Relaxed) as f32 / 1000.0
-}
 
 fn log(prio: i32, msg: &str) {
     let tag = c"nomenus";
@@ -138,7 +139,7 @@ impl Stick {
     }
 
     fn track(&mut self, x: f32, y: f32) {
-        let r = STICK_RADIUS_DP * density();
+        let r = ARC_RADIUS;
         let dx = x - self.sx;
         let dy = y - self.sy;
         let len = (dx * dx + dy * dy).sqrt();
@@ -329,15 +330,6 @@ pub extern "system" fn Java_com_nomenus_MainActivity_nativeSafeAreaChanged(
 ) {
     SAFE_AREA.set(top, left, bottom, right);
     logi!("安全区 top={top} left={left} bottom={bottom} right={right}");
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_nomenus_MainActivity_nativeSetDensity(
-    _env: JNIEnv,
-    _class: JClass,
-    density: jfloat,
-) {
-    DENSITY_MILLI.store((density * 1000.0) as i32, Ordering::Relaxed);
 }
 
 #[no_mangle]
@@ -899,13 +891,22 @@ impl Renderer {
                     if !s.active {
                         continue;
                     }
-                    let r = STICK_RADIUS_DP * density();
                     let m = s.mag();
-                    // 环：类型 1，方向 + 幅度交给片元着色器开口子
-                    inst.push([s.sx, s.sy, r, 1.0, s.cx, s.cy, m, 0.0]);
-                    // 边缘点：幅度越大越小（对应 strokeWidth 80 - a1*30）
-                    let knob = KNOB_RADIUS_DP * density() * (1.0 - 0.35 * m);
-                    inst.push([s.sx + s.cx * r, s.sy + s.cy * r, knob, 0.0, 0.0, 0.0, 0.0, 0.0]);
+                    // 弧：描边随幅度收窄（Lua: 30 - a1*15）
+                    let stroke = (ARC_STROKE - ARC_STROKE_TAPER * m).max(3.0);
+                    inst.push([s.sx, s.sy, ARC_OUTER, 1.0, s.cx, s.cy, m, stroke]);
+                    // 边缘点：半径 40 → 25（Lua: drawPoint 的 strokeWidth 80 - a1*30）
+                    let knob = (KNOB_RADIUS - KNOB_TAPER * m).max(6.0);
+                    inst.push([
+                        s.sx + s.cx * ARC_RADIUS,
+                        s.sy + s.cy * ARC_RADIUS,
+                        knob,
+                        2.0,
+                        0.0,
+                        0.0,
+                        m,
+                        0.0,
+                    ]);
                 }
                 let list = TOUCH.lock().unwrap_or_else(|e| e.into_inner());
                 for p in list.iter() {

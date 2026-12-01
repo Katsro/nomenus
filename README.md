@@ -104,15 +104,23 @@ c.drawPoint(v0 + v1*80, width = 80 - a1*30)
 Rust 侧等价实现（`shaders/ui.frag`）：
 
 ```glsl
-if (d > 1.0 || d < 0.70) discard;              // 环带
-float band = smoothstep(0.70,0.76,d) * (1.0-smoothstep(0.94,1.0,d));
-float diff = abs(mod(ang - dirang + PI, 2*PI) - PI);
-if (diff < radians(40.0) * mag) discard;       // 缺口朝向拖动方向
-o_color = vec4(1,1,1, band * mag * 0.95);      // 幅度淡入
+float mid  = 80.0;                 // 弧半径
+float halfw = stroke * 0.5;        // stroke = 30 - 15*mag
+float r = abs(d_px - mid) - halfw; // <0 在环带内
+float a = (1.0 - smoothstep(-aa, aa, r)) * (mag * 0.502);
+if (diff < radians(40.0) * mag) discard;   // 缺口朝向拖动方向
 ```
 
-缺口半角 = 40°×幅度，正好对上 `360 - a1*80` 的扫角；边缘点半径按
-`knob = 26dp × (1 - 0.35×幅度)` 收缩。
+尺寸全部用**像素**，和 Lua 对齐：
+
+| 元素 | Lua | Rust |
+|---|---|---|
+| 弧半径 | `v0 ± 80` | 80 px |
+| 描边 | `30 - a1*15` | 同 |
+| 边缘点直径 | `80 - a1*30` | 半径 40→25 |
+| 透明度 | `setAlpha(a1*128)` | `mag * 128/255` |
+| 缺口 | `360 - a1*80` 扫角 | 半角 `40° × mag` |
+| 抗锯齿 | Canvas 默认 1px | `fwidth` 1px（不做柔化） |
 
 ### 手指分配
 
