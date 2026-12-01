@@ -40,12 +40,33 @@ pub fn node_at(leaf: u32, l: u32) -> u32 {
     (leaf & !(b - 1)) | b
 }
 
-/// 一块 16³ 的格子。
+/// 节点 `n`（最低置位 `b`）的第 k 个孩子。
 ///
-/// 整块同质时只用一个头字表达，4096 个槽全部清零 —— 天空、整块岩石都是这种情况。
-/// 序标记的跳空树留到射线那一步再加：现在是格级存储，射线会逐格走。
+/// 照 `eubuleus/res/world.slang` 的 `nodeChild`：孩子号由位运算给出，不是 `n..n+7`。
+/// 最低置位说明孩子在下一层（`b >> 3`）。
+pub fn node_child(n: u32, b: u32, k: u32) -> u32 {
+    let m = b >> 1;
+    (n & !b)
+        | (m >> 2)
+        | if k & 1 != 0 { b } else { 0 }
+        | if k & 2 != 0 { m } else { 0 }
+        | if k & 4 != 0 { m >> 1 } else { 0 }
+}
+
+/// 一块 16³ 的格子，落堆后正好 2048 字 = 8 KiB（两槽塞一个 u32）。
+///
+/// 一个 16 位槽同时装两样东西：
+///
+/// ```text
+/// bit 15               bit 14..0
+/// ┌────────────────────┬─────────────────────┐
+/// │ 同质位 CELL_SKIP    │ 共槽那个叶的值（瓦片号）│
+/// └────────────────────┴─────────────────────┘
+/// ```
+///
+/// 整块同质时不占槽，只用一个头字表达。
 pub struct Chunk {
-    /// 槽号 = 叶号 >> 1，共 4096 个；格值只有低 15 位。
+    /// 槽号 = 叶号 >> 1，共 4096 个。
     slots: Box<[u16; CELLS]>,
     /// 高位置起 = 整块同质，低 15 位是那个值。
     head: u32,
@@ -63,6 +84,11 @@ impl Chunk {
         self.head & 0x8000_0000 != 0
     }
 
+    /// 落堆后的字数：两槽一个 u32。
+    pub fn words(&self) -> usize {
+        CELLS / 2
+    }
+
     pub fn get(&self, x: i32, y: i32, z: i32) -> u16 {
         if self.is_uniform() {
             return (self.head & CELL_LEAF as u32) as u16;
@@ -78,17 +104,59 @@ impl Chunk {
             self.head = 0;
         }
         let slot = (leaf_index(x, y, z) >> 1) as usize;
-        self.slots[slot] = voxel & CELL_LEAF;
+        // 只动低 15 位：高端那个同质位属于共槽的节点
+        self.slots[slot] = (self.slots[slot] & CELL_SKIP) | (voxel & CELL_LEAF);
     }
 
-    /// 收起同质块：4096 格全等就折叠成一个头字。
+    /// 节点 n（最低置位 b）的八个孩子都取得到值且相等 ⇒ 置同质位。
+    ///
+    /// 只置 bit15：低 15 位是共槽那个叶的值，整槽赋值会把它抹掉。
+    fn set_skip(&mut self, n: u32, b: u32) {
+        let mut val = 0u16;
+        let mut uni = true;
+        for k in 0..8u32 {
+            let c = node_child(n, b, k);
+            let w = self.slots[(c >> 1) as usize];
+            // 子是节点时，它自己得先均匀过，否则它没有「值」可比
+            if c & 1 == 0 && w & CELL_SKIP == 0 {
+                uni = false;
+                break;
+            }
+            let v = w & CELL_LEAF;
+            if k == 0 {
+                val = v;
+            } else if v != val {
+                uni = false;
+                break;
+            }
+        }
+        if uni {
+            self.slots[(n >> 1) as usize] |= CELL_SKIP;
+        }
+    }
+
+    /// 自下而上置同质位；根一旦均匀，整块折叠成一个头字。
+    ///
+    /// 顺序不能反：第 l 层要用第 l-1 层的结果判断孩子有没有唯一值。
     pub fn rebuild(&mut self) {
         if self.is_uniform() {
             return;
         }
-        let first = self.slots[0] & CELL_LEAF;
-        if self.slots.iter().all(|v| v & CELL_LEAF == first) {
-            self.head = 0x8000_0000 | first as u32;
+        if self.slots.iter().all(|v| v & CELL_LEAF == 0) {
+            self.head = 0x8000_0000;
+            self.slots.fill(0);
+            return;
+        }
+        for l in 0..4u32 {
+            let b = 1u32 << (3 * l + 3);
+            let count = CELLS as u32 / b;
+            for j in 0..count {
+                self.set_skip(b + j * 2 * b, b);
+            }
+        }
+        let root = self.slots[(4096 >> 1) as usize];
+        if root & CELL_SKIP != 0 {
+            self.head = 0x8000_0000 | (root & CELL_LEAF) as u32;
             self.slots.fill(0);
         }
     }
@@ -113,6 +181,19 @@ mod tests {
         let leaf = leaf_index(3, 7, 9);
         assert_eq!(node_at(leaf, 0), (leaf & !7) | 8);
         assert_eq!(node_at(leaf, 3), 4096);
+    }
+
+    #[test]
+    fn children_sit_one_level_down() {
+        let root = 4096u32;
+        let b = 4096u32;
+        let kids: Vec<u32> = (0..8).map(|k| node_child(root, b, k)).collect();
+        assert_eq!(kids.len(), 8);
+        for c in &kids {
+            // 孩子的最低置位应是 b >> 3
+            let low = c & c.wrapping_neg();
+            assert_eq!(low, b >> 3, "child {c} at wrong level");
+        }
     }
 
     #[test]
