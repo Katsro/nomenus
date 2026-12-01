@@ -1,0 +1,18 @@
+[package]
+name = "nomenus"
+version = "0.1.0"
+edition = "2021"
+description = "Android 全屏 Surface + Rust/ash Vulkan 的最小宿主"
+publish = false
+
+[lib]
+name = "nomenus"
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+jni = "0.21"
+ash = "0.38"
+
+[profile.release]
+opt-level = 3
+strip = "debuginfo"
