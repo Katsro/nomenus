@@ -76,45 +76,76 @@ Rust 侧是一张 `Vec<Pointer>`（`Mutex` 保护），最多 16 个。渲染线
 坐标直接用 View 像素，和 Swapchain 像素一一对应 —— 因为 SurfaceView
 铺满整屏，没有额外的缩放或偏移。
 
-## 绘制：实例化一个四边形
+## 绘制：一个四边形 + SDF
 
-圆不是几何体，是**一个四边形 + 片元着色器里 `length(local) > 1` 就 discard**：
+所有 UI 都是同一个实例化四边形，形状在片元着色器里用有符号距离裁出来：
 
 ```
-顶点缓冲：6 个角点，覆盖 [-1,1]²      （binding 0, VERTEX 速率）
-实例缓冲：每指 4 个 f32 (x, y, 半径, 0) （binding 1, INSTANCE 速率）
-push constant：vec2 屏幕像素尺寸
-顶点着色器：px = center + corner * radius → NDC
-片元着色器：d = length(corner); discard if d>1; alpha = 1-smoothstep(0.9,1,d)
+顶点缓冲：6 个角点 [-1,1]²                  (binding 0, VERTEX)
+实例缓冲：每实例 8 个 f32                    (binding 1, INSTANCE)
+          a_shape = (x, y, 半径px, 类型)
+          a_extra = (方向x, 方向y, 幅度, 保留)
+push constant：vec2 屏幕像素
 ```
 
-所以一次 `cmd_draw(6, pointer_count)` 就画完所有手指，GPU 侧没有
-per-circle 的 draw call。
+类型 0 = 实心圆（触点 / 摇杆边缘点），类型 1 = 摇杆环。
 
-半径写死在 `src/lib.rs` 的 `TOUCH_RADIUS = 32.0`（像素）。
+### 摇杆（照搬 TALY 的 Lua 画法）
+
+Lua 那边是 `drawArc` 画一条几乎整圈的弧、再用 `drawPoint` 画边缘点：
+
+```lua
+a0 = atan2(v1[2], v1[1])            -- 拖动角度
+p.setAlpha(a1 * 128)                -- 幅度越小越淡
+c.drawArc(r0, r1, a0 + a1*40, 360 - a1*80, false, width = 30 - a1*15)
+c.drawPoint(v0 + v1*80, width = 80 - a1*30)
+```
+
+Rust 侧等价实现（`shaders/ui.frag`）：
+
+```glsl
+if (d > 1.0 || d < 0.70) discard;              // 环带
+float band = smoothstep(0.70,0.76,d) * (1.0-smoothstep(0.94,1.0,d));
+float diff = abs(mod(ang - dirang + PI, 2*PI) - PI);
+if (diff < radians(40.0) * mag) discard;       // 缺口朝向拖动方向
+o_color = vec4(1,1,1, band * mag * 0.95);      // 幅度淡入
+```
+
+缺口半角 = 40°×幅度，正好对上 `360 - a1*80` 的扫角；边缘点半径按
+`knob = 26dp × (1 - 0.35×幅度)` 收缩。
+
+### 手指分配
+
+| 落点 | 行为 |
+|---|---|
+| 左半屏，左摇杆空闲 | 开启左摇杆（移动） |
+| 右半屏，右摇杆空闲 | 开启右摇杆（视角） |
+| 摇杆已占用 | 该手指变成 32px 触点圆 |
+
+摇杆方向做指数平滑 `cur += (target - cur) * 0.35`，对应 Lua 的
+`t:mix(e, 0.8)`。渲染代码通过 `nomenus::joystick(i) -> (f32, f32)`
+读当前方向，长度 ∈ [0,1]。
 
 ### 改着色器
 
 ```
-glslangValidator -V shaders/touch.vert -o shaders/touch.vert.spv
-glslangValidator -V shaders/touch.frag -o shaders/touch.frag.spv
+glslangValidator -V shaders/ui.vert -o shaders/ui.vert.spv
+glslangValidator -V shaders/ui.frag -o shaders/ui.frag.spv
 ```
 
 `.spv` 提交进仓库，`include_bytes!` 直接编进 `.so`，CI 不需要装 glslang。
 
-## JNI 契约
+## 版本号
 
-| Java | Rust |
-|---|---|
-| `nativeSurfaceCreated(Surface, int w, int h)` | 起渲染线程，建 Vulkan 上下文 |
-| `nativeSurfaceChanged(int w, int h)` | 发 `Resize`，重建交换链 |
-| `nativeSurfaceDestroyed()` | 发 `Quit`，join 线程，释放窗口 |
-| `nativeSafeAreaChanged(t,l,b,r)` | 存进 `SAFE_AREA`，渲染层随时可读 |
-| `nativePointer(id,x,y,down)` | 按下/移动/抬起，写进 `TOUCH` 表 |
-| `nativeClearPointers()` | 清空（CANCEL / 切后台） |
+每次构建由 CI 生成，写进 `build.gradle`：
 
-`nativeSurfaceDestroyed` 会等渲染线程退出后才返回 —— SurfaceHolder 的
-约定是回调返回前窗口仍有效，所以顺序不能反。
+```
+VERSION_CODE = github.run_number                 -- 单调递增
+VERSION_NAME = 1.<run_number>.<yyyyMMddHHmm>
+```
+
+`versionCode` 只增不减，否则覆盖安装会被 `INSTALL_FAILED_VERSION_DOWNGRADE`
+拒掉。产物按版本命名：`nomenus-1.42.202612010945.apk`。
 
 ## 构建
 
@@ -130,4 +161,5 @@ cd android && ./gradlew assembleDebug
 
 ## 现在能看到的
 
-深色底 + 每个按住的手指一个 32px 的金色半透明圆，多指同时有效。
+深色底，左半屏按下出现移动摇杆、右半屏出现视角摇杆（带缺口的白环 +
+边缘点），第三根手指落在别处会画一个 32px 的金色圆点。

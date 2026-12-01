@@ -54,14 +54,26 @@ jobs:
       - name: Gradle 缓存
         uses: gradle/actions/setup-gradle@v4
 
+      - name: 版本号
+        run: |
+          echo "VERSION_CODE=${{ github.run_number }}" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=1.${{ github.run_number }}.$(date -u +%Y%m%d%H%M)" >> "$GITHUB_ENV"
+
       - name: 打 APK
         working-directory: android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --stacktrace
 
+      - name: 按版本号重命名
+        working-directory: android
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk \
+             "../nomenus-${VERSION_NAME}.apk"
+          ls -lh ../nomenus-*.apk
+
       - uses: actions/upload-artifact@v4
         with:
           name: nomenus-debug
-          path: android/app/build/outputs/apk/debug/*.apk
+          path: nomenus-*.apk
           retention-days: 14

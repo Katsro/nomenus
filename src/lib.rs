@@ -33,10 +33,25 @@ extern "C" {
 const LOG_INFO: i32 = 4;
 const LOG_ERROR: i32 = 6;
 
-/// 手指圆点的半径（像素）。
+/// 普通触点圆的半径（像素）。
 const TOUCH_RADIUS: f32 = 32.0;
+/// 摇杆盘半径（dp）。
+const STICK_RADIUS_DP: f32 = 96.0;
+/// 摇杆边缘小点半径（dp）。
+const KNOB_RADIUS_DP: f32 = 26.0;
 /// 最多同时跟几根手指（Android 一般 10，留点余量）。
 const MAX_POINTERS: usize = 16;
+/// 实例上限：手指 + 每个摇杆的「环」和「点」。
+const MAX_INSTANCES: usize = MAX_POINTERS + 4;
+
+/// 屏幕密度（×1000 存进原子变量，避免 f32 的 AtomicU32 位操作）。
+static DENSITY_MILLI: AtomicI32 = AtomicI32::new(3000);
+/// 当前 Surface 宽度（像素），用来决定手指落在左半屏还是右半屏。
+static SCREEN_W: AtomicI32 = AtomicI32::new(0);
+
+fn density() -> f32 {
+    DENSITY_MILLI.load(Ordering::Relaxed) as f32 / 1000.0
+}
 
 fn log(prio: i32, msg: &str) {
     let tag = c"nomenus";
@@ -82,17 +97,118 @@ struct Pointer {
 
 static TOUCH: Mutex<Vec<Pointer>> = Mutex::new(Vec::new());
 
+/// 一个虚拟摇杆：按下点固定，方向是「手指 - 按下点」。
+#[derive(Clone, Copy)]
+struct Stick {
+    active: bool,
+    id: i32,
+    sx: f32,
+    sy: f32,
+    /// 目标方向，长度 ∈ [0,1]
+    tx: f32,
+    ty: f32,
+    /// 平滑后的方向（对应 Lua 里 t:mix(e, 0.8)）
+    cx: f32,
+    cy: f32,
+}
+
+impl Stick {
+    const fn new() -> Self {
+        Self {
+            active: false,
+            id: -1,
+            sx: 0.0,
+            sy: 0.0,
+            tx: 0.0,
+            ty: 0.0,
+            cx: 0.0,
+            cy: 0.0,
+        }
+    }
+
+    fn begin(&mut self, id: i32, x: f32, y: f32) {
+        self.active = true;
+        self.id = id;
+        self.sx = x;
+        self.sy = y;
+        self.tx = 0.0;
+        self.ty = 0.0;
+        self.cx = 0.0;
+        self.cy = 0.0;
+    }
+
+    fn track(&mut self, x: f32, y: f32) {
+        let r = STICK_RADIUS_DP * density();
+        let dx = x - self.sx;
+        let dy = y - self.sy;
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 1e-3 {
+            self.tx = 0.0;
+            self.ty = 0.0;
+            return;
+        }
+        // 超出圆盘就钳到 1
+        let k = (len / r).min(1.0) / len;
+        self.tx = dx * k;
+        self.ty = dy * k;
+    }
+
+    fn release(&mut self) {
+        self.active = false;
+        self.tx = 0.0;
+        self.ty = 0.0;
+    }
+
+    fn smooth(&mut self) {
+        self.cx += (self.tx - self.cx) * 0.35;
+        self.cy += (self.ty - self.cy) * 0.35;
+    }
+
+    fn mag(&self) -> f32 {
+        (self.cx * self.cx + self.cy * self.cy).sqrt()
+    }
+}
+
+static STICKS: Mutex<[Stick; 2]> = Mutex::new([Stick::new(), Stick::new()]);
+
+/// 左半屏 = 移动摇杆，右半屏 = 视角摇杆；都占着时，多出来的手指画圆点。
 fn touch_apply(id: i32, x: f32, y: f32, down: bool) {
+    let mut sticks = STICKS.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = TOUCH.lock().unwrap_or_else(|e| e.into_inner());
+
     if down {
+        if let Some(s) = sticks.iter_mut().find(|s| s.active && s.id == id) {
+            s.track(x, y);
+            return;
+        }
         if let Some(p) = list.iter_mut().find(|p| p.id == id) {
             p.x = x;
             p.y = y;
+            return;
+        }
+        let half = SCREEN_W.load(Ordering::Relaxed) as f32 * 0.5;
+        let idx = if half > 0.0 && x < half { 0 } else { 1 };
+        if !sticks[idx].active {
+            sticks[idx].begin(id, x, y);
         } else if list.len() < MAX_POINTERS {
             list.push(Pointer { id, x, y });
         }
     } else {
+        for s in sticks.iter_mut() {
+            if s.active && s.id == id {
+                s.release();
+            }
+        }
         list.retain(|p| p.id != id);
+    }
+}
+
+/// 给游戏逻辑用：第 i 个摇杆的当前方向，长度 ∈ [0,1]。
+pub fn joystick(i: usize) -> (f32, f32) {
+    let sticks = STICKS.lock().unwrap_or_else(|e| e.into_inner());
+    match sticks.get(i) {
+        Some(s) if s.active => (s.cx, s.cy),
+        _ => (0.0, 0.0),
     }
 }
 
@@ -213,6 +329,15 @@ pub extern "system" fn Java_com_nomenus_MainActivity_nativeSafeAreaChanged(
 ) {
     SAFE_AREA.set(top, left, bottom, right);
     logi!("安全区 top={top} left={left} bottom={bottom} right={right}");
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_nomenus_MainActivity_nativeSetDensity(
+    _env: JNIEnv,
+    _class: JClass,
+    density: jfloat,
+) {
+    DENSITY_MILLI.store((density * 1000.0) as i32, Ordering::Relaxed);
 }
 
 #[no_mangle]
@@ -632,7 +757,7 @@ impl Renderer {
             let instances = Buffer::new(
                 &device,
                 &mem_props,
-                (MAX_POINTERS * 16) as u64,
+                (MAX_INSTANCES * 32) as u64,
                 vk::BufferUsageFlags::VERTEX_BUFFER,
             )?;
 
@@ -709,6 +834,7 @@ impl Renderer {
                 }
             }
 
+            SCREEN_W.store(self.chain.extent.width as i32, Ordering::Relaxed);
             let t = self.start.elapsed().as_secs_f32();
             if let Err(e) = self.draw(t) {
                 loge!("draw: {e:?}");
@@ -764,24 +890,36 @@ impl Renderer {
 
             self.device.reset_fences(&[self.in_flight])?;
 
-            // ---- 把当前手指写进实例缓冲（每实例 4 个 f32：x, y, 半径, 未用）----
-            let count = {
-                let list = TOUCH.lock().unwrap_or_else(|e| e.into_inner());
-                let n = list.len().min(MAX_POINTERS);
-                let mut data = [0f32; MAX_POINTERS * 4];
-                for (i, p) in list.iter().take(n).enumerate() {
-                    data[i * 4] = p.x;
-                    data[i * 4 + 1] = p.y;
-                    data[i * 4 + 2] = TOUCH_RADIUS;
-                    data[i * 4 + 3] = 0.0;
+            // ---- 组装这一帧的实例：摇杆环 / 摇杆点 / 多余手指圆点 ----
+            let mut inst: Vec<[f32; 8]> = Vec::with_capacity(MAX_INSTANCES);
+            {
+                let mut sticks = STICKS.lock().unwrap_or_else(|e| e.into_inner());
+                for s in sticks.iter_mut() {
+                    s.smooth();
+                    if !s.active {
+                        continue;
+                    }
+                    let r = STICK_RADIUS_DP * density();
+                    let m = s.mag();
+                    // 环：类型 1，方向 + 幅度交给片元着色器开口子
+                    inst.push([s.sx, s.sy, r, 1.0, s.cx, s.cy, m, 0.0]);
+                    // 边缘点：幅度越大越小（对应 strokeWidth 80 - a1*30）
+                    let knob = KNOB_RADIUS_DP * density() * (1.0 - 0.35 * m);
+                    inst.push([s.sx + s.cx * r, s.sy + s.cy * r, knob, 0.0, 0.0, 0.0, 0.0, 0.0]);
                 }
+                let list = TOUCH.lock().unwrap_or_else(|e| e.into_inner());
+                for p in list.iter() {
+                    inst.push([p.x, p.y, TOUCH_RADIUS, 0.0, 0.0, 0.0, 0.0, 0.0]);
+                }
+            }
+            let count = inst.len() as u32;
+            if count > 0 {
                 std::ptr::copy_nonoverlapping(
-                    data.as_ptr() as *const u8,
+                    inst.as_ptr() as *const u8,
                     self.gfx.instances.mapped,
-                    MAX_POINTERS * 16,
+                    inst.len() * 32,
                 );
-                n as u32
-            };
+            }
 
             let cb = self.cmd_buf;
             self.device
@@ -1048,8 +1186,8 @@ fn create_pipeline(
     render_pass: vk::RenderPass,
 ) -> Result<(vk::PipelineLayout, vk::Pipeline), String> {
     unsafe {
-        let vert = spv_words(include_bytes!("../shaders/touch.vert.spv"));
-        let frag = spv_words(include_bytes!("../shaders/touch.frag.spv"));
+        let vert = spv_words(include_bytes!("../shaders/ui.vert.spv"));
+        let frag = spv_words(include_bytes!("../shaders/ui.frag.spv"));
 
         let vert_mod = device
             .create_shader_module(
@@ -1097,7 +1235,7 @@ fn create_pipeline(
             },
             vk::VertexInputBindingDescription {
                 binding: 1,
-                stride: 16,
+                stride: 32,
                 input_rate: vk::VertexInputRate::INSTANCE,
                 ..Default::default()
             },
@@ -1115,6 +1253,13 @@ fn create_pipeline(
                 binding: 1,
                 format: vk::Format::R32G32B32A32_SFLOAT,
                 offset: 0,
+                ..Default::default()
+            },
+            vk::VertexInputAttributeDescription {
+                location: 2,
+                binding: 1,
+                format: vk::Format::R32G32B32A32_SFLOAT,
+                offset: 16,
                 ..Default::default()
             },
         ];

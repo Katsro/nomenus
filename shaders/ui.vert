@@ -1,0 +1,26 @@
+#version 450
+
+layout(location = 0) in vec2 a_corner;   // 单位四边形角点 [-1,1]
+layout(location = 1) in vec4 a_shape;    // xy=中心(px) z=半径(px) w=类型(0实心/1摇杆环)
+layout(location = 2) in vec4 a_extra;    // xy=方向 z=幅度
+
+layout(push_constant) uniform PC {
+    vec2 screen;
+} pc;
+
+layout(location = 0) out vec2 v_local;
+layout(location = 1) flat out float v_kind;
+layout(location = 2) flat out vec2 v_dir;
+layout(location = 3) flat out float v_mag;
+
+void main() {
+    v_local = a_corner;
+    v_kind  = a_shape.w;
+    v_dir   = a_extra.xy;
+    v_mag   = a_extra.z;
+
+    vec2 px = a_shape.xy + a_corner * a_shape.z;
+    vec2 ndc = vec2(px.x / pc.screen.x * 2.0 - 1.0,
+                    1.0 - px.y / pc.screen.y * 2.0);
+    gl_Position = vec4(ndc, 0.0, 1.0);
+}
