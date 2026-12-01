@@ -9,6 +9,7 @@ on:
       - "**.md"
       - "docs/**"
       - "tools/**"
+      - ".mcp.json"
 
 env:
   CARGO_TERM_COLOR: always

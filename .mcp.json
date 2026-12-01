@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "nomenus": {
+      "command": "python3",
+      "args": ["tools/nomenus.py", "mcp"]
+    }
+  }
+}
