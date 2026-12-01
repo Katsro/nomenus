@@ -60,6 +60,48 @@ MainActivity 实现它并转发到 JNI：
 `systemBars | displayCutout` 的 insets 求和（API 30+），低版本对
 `DisplayCutout` 的各条 safeInset 取 `max`。
 
+### 3. 触摸（`nativePointer`）
+
+`SurfaceView` 接 `MotionEvent`，按指针 id 逐根转给 Rust：
+
+| MotionEvent | 转成 |
+|---|---|
+| `ACTION_DOWN` / `POINTER_DOWN` / `MOVE` | 对每个 pointer 调 `nativePointer(id, x, y, true)` |
+| `ACTION_UP` / `POINTER_UP` | 只对离开的那根调 `nativePointer(id, x, y, false)` |
+| `ACTION_CANCEL` | `nativeClearPointers()` |
+
+Rust 侧是一张 `Vec<Pointer>`（`Mutex` 保护），最多 16 个。渲染线程每帧
+拷进实例缓冲，一个指针画一个圆。
+
+坐标直接用 View 像素，和 Swapchain 像素一一对应 —— 因为 SurfaceView
+铺满整屏，没有额外的缩放或偏移。
+
+## 绘制：实例化一个四边形
+
+圆不是几何体，是**一个四边形 + 片元着色器里 `length(local) > 1` 就 discard**：
+
+```
+顶点缓冲：6 个角点，覆盖 [-1,1]²      （binding 0, VERTEX 速率）
+实例缓冲：每指 4 个 f32 (x, y, 半径, 0) （binding 1, INSTANCE 速率）
+push constant：vec2 屏幕像素尺寸
+顶点着色器：px = center + corner * radius → NDC
+片元着色器：d = length(corner); discard if d>1; alpha = 1-smoothstep(0.9,1,d)
+```
+
+所以一次 `cmd_draw(6, pointer_count)` 就画完所有手指，GPU 侧没有
+per-circle 的 draw call。
+
+半径写死在 `src/lib.rs` 的 `TOUCH_RADIUS = 32.0`（像素）。
+
+### 改着色器
+
+```
+glslangValidator -V shaders/touch.vert -o shaders/touch.vert.spv
+glslangValidator -V shaders/touch.frag -o shaders/touch.frag.spv
+```
+
+`.spv` 提交进仓库，`include_bytes!` 直接编进 `.so`，CI 不需要装 glslang。
+
 ## JNI 契约
 
 | Java | Rust |
@@ -68,6 +110,8 @@ MainActivity 实现它并转发到 JNI：
 | `nativeSurfaceChanged(int w, int h)` | 发 `Resize`，重建交换链 |
 | `nativeSurfaceDestroyed()` | 发 `Quit`，join 线程，释放窗口 |
 | `nativeSafeAreaChanged(t,l,b,r)` | 存进 `SAFE_AREA`，渲染层随时可读 |
+| `nativePointer(id,x,y,down)` | 按下/移动/抬起，写进 `TOUCH` 表 |
+| `nativeClearPointers()` | 清空（CANCEL / 切后台） |
 
 `nativeSurfaceDestroyed` 会等渲染线程退出后才返回 —— SurfaceHolder 的
 约定是回调返回前窗口仍有效，所以顺序不能反。
@@ -86,8 +130,4 @@ cd android && ./gradlew assembleDebug
 
 ## 现在能看到的
 
-屏幕是被 Vulkan 清出来的、随时间渐变的全屏颜色，60fps。没有三角形、
-没有着色器 —— 这一版只验证 Surface 到上屏的链路。
-
-下一步可选：加一个顶点缓冲画三角形、把渲染循环改成 `Choreographer`
-驱动、或者接 `SurfaceView` 之外的外接纹理。
+深色底 + 每个按住的手指一个 32px 的金色半透明圆，多指同时有效。

@@ -1,23 +1,22 @@
 //! nomenus —— 最小 Android 宿主。
 //!
-//! Java 侧只提供一个全屏 `SurfaceView` 的 Surface；窗口、Vulkan 实例、
-//! 交换链、渲染循环全部在这里（ash）。
+//! Java 侧只提供三样东西：一块铺满物理屏幕的 Surface、安全区、触摸事件；
+//! 窗口、Vulkan 实例、交换链、渲染管线全部在这里（ash）。
 //!
-//! 屏幕上播放的是随时间变化的清屏色，用来证明
-//! 「Java Surface → ANativeWindow → VkSurfaceKHR → 上屏」整条链路是通的。
+//! 当前画面：深色底 + 每个按下的手指画一个半径 32px 的圆（多指同时）。
 
 #![allow(non_snake_case)]
 
 use std::ffi::{c_char, c_void, CStr, CString};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ash::vk;
 use jni::objects::{JClass, JObject};
-use jni::sys::jobject;
+use jni::sys::{jboolean, jfloat, jint, jobject};
 use jni::JNIEnv;
 
 #[link(name = "android")]
@@ -33,6 +32,11 @@ extern "C" {
 
 const LOG_INFO: i32 = 4;
 const LOG_ERROR: i32 = 6;
+
+/// 手指圆点的半径（像素）。
+const TOUCH_RADIUS: f32 = 32.0;
+/// 最多同时跟几根手指（Android 一般 10，留点余量）。
+const MAX_POINTERS: usize = 16;
 
 fn log(prio: i32, msg: &str) {
     let tag = c"nomenus";
@@ -65,6 +69,70 @@ static CTL: Mutex<Option<Ctl>> = Mutex::new(None);
 fn stop(ctl: Ctl) {
     let _ = ctl.tx.send(Cmd::Quit);
     let _ = ctl.handle.join();
+}
+
+// ---------------------------------------------------------------- 触摸
+
+#[derive(Clone, Copy)]
+struct Pointer {
+    id: i32,
+    x: f32,
+    y: f32,
+}
+
+static TOUCH: Mutex<Vec<Pointer>> = Mutex::new(Vec::new());
+
+fn touch_apply(id: i32, x: f32, y: f32, down: bool) {
+    let mut list = TOUCH.lock().unwrap_or_else(|e| e.into_inner());
+    if down {
+        if let Some(p) = list.iter_mut().find(|p| p.id == id) {
+            p.x = x;
+            p.y = y;
+        } else if list.len() < MAX_POINTERS {
+            list.push(Pointer { id, x, y });
+        }
+    } else {
+        list.retain(|p| p.id != id);
+    }
+}
+
+// ---------------------------------------------------------------- 安全区
+
+/// 屏幕被刘海 / 状态栏 / 导航栏吃掉的部分，单位 px。
+pub struct SafeArea {
+    v: [AtomicI32; 4], // top, left, bottom, right
+}
+
+impl SafeArea {
+    const fn new() -> Self {
+        Self {
+            v: [const { AtomicI32::new(0) }; 4],
+        }
+    }
+
+    fn set(&self, top: i32, left: i32, bottom: i32, right: i32) {
+        self.v[0].store(top, Ordering::Relaxed);
+        self.v[1].store(left, Ordering::Relaxed);
+        self.v[2].store(bottom, Ordering::Relaxed);
+        self.v[3].store(right, Ordering::Relaxed);
+    }
+
+    /// (top, left, bottom, right)
+    pub fn get(&self) -> (i32, i32, i32, i32) {
+        (
+            self.v[0].load(Ordering::Relaxed),
+            self.v[1].load(Ordering::Relaxed),
+            self.v[2].load(Ordering::Relaxed),
+            self.v[3].load(Ordering::Relaxed),
+        )
+    }
+}
+
+static SAFE_AREA: SafeArea = SafeArea::new();
+
+/// 给渲染代码用：当前安全区。
+pub fn safe_area() -> (i32, i32, i32, i32) {
+    SAFE_AREA.get()
 }
 
 // ---------------------------------------------------------------- JNI 入口
@@ -134,59 +202,37 @@ pub extern "system" fn Java_com_nomenus_MainActivity_nativeSurfaceDestroyed(
     }
 }
 
-// ---------------------------------------------------------------- 安全区
-
-/// 屏幕被刘海 / 状态栏 / 导航栏吃掉的部分，单位 px。
-///
-/// Surface 现在铺满物理屏幕，被挖掉的那块由 Java 侧量出来喂到这里，
-/// 渲染层要把重要 UI 避开它。
-pub struct SafeArea {
-    v: [AtomicI32; 4], // top, left, bottom, right
-}
-
-impl SafeArea {
-    const fn new() -> Self {
-        Self {
-            v: [const { AtomicI32::new(0) }; 4],
-        }
-    }
-
-    fn set(&self, top: i32, left: i32, bottom: i32, right: i32) {
-        self.v[0].store(top, Ordering::Relaxed);
-        self.v[1].store(left, Ordering::Relaxed);
-        self.v[2].store(bottom, Ordering::Relaxed);
-        self.v[3].store(right, Ordering::Relaxed);
-    }
-
-    /// (top, left, bottom, right)
-    pub fn get(&self) -> (i32, i32, i32, i32) {
-        (
-            self.v[0].load(Ordering::Relaxed),
-            self.v[1].load(Ordering::Relaxed),
-            self.v[2].load(Ordering::Relaxed),
-            self.v[3].load(Ordering::Relaxed),
-        )
-    }
-}
-
-static SAFE_AREA: SafeArea = SafeArea::new();
-
-/// 给渲染代码用：当前安全区。
-pub fn safe_area() -> (i32, i32, i32, i32) {
-    SAFE_AREA.get()
-}
-
 #[no_mangle]
 pub extern "system" fn Java_com_nomenus_MainActivity_nativeSafeAreaChanged(
     _env: JNIEnv,
     _class: JClass,
-    top: i32,
-    left: i32,
-    bottom: i32,
-    right: i32,
+    top: jint,
+    left: jint,
+    bottom: jint,
+    right: jint,
 ) {
     SAFE_AREA.set(top, left, bottom, right);
     logi!("安全区 top={top} left={left} bottom={bottom} right={right}");
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_nomenus_MainActivity_nativePointer(
+    _env: JNIEnv,
+    _class: JClass,
+    id: jint,
+    x: jfloat,
+    y: jfloat,
+    down: jboolean,
+) {
+    touch_apply(id, x, y, down != 0);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_nomenus_MainActivity_nativeClearPointers(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    TOUCH.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 struct WindowGuard(*mut c_void);
@@ -195,6 +241,89 @@ impl Drop for WindowGuard {
     fn drop(&mut self) {
         unsafe { ANativeWindow_release(self.0) };
     }
+}
+
+// ---------------------------------------------------------------- 显存缓冲
+
+struct Buffer {
+    buf: vk::Buffer,
+    mem: vk::DeviceMemory,
+    mapped: *mut u8,
+}
+
+impl Buffer {
+    unsafe fn new(
+        device: &ash::Device,
+        mem_props: &vk::PhysicalDeviceMemoryProperties,
+        size: u64,
+        usage: vk::BufferUsageFlags,
+    ) -> Result<Self, String> {
+        let buf = device
+            .create_buffer(
+                &vk::BufferCreateInfo {
+                    size,
+                    usage,
+                    sharing_mode: vk::SharingMode::EXCLUSIVE,
+                    ..Default::default()
+                },
+                None,
+            )
+            .map_err(|e| format!("create_buffer: {e:?}"))?;
+
+        let req = device.get_buffer_memory_requirements(buf);
+        let idx = find_memory_type(
+            mem_props,
+            req.memory_type_bits,
+            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+        )
+        .ok_or("找不到 HOST_VISIBLE|HOST_COHERENT 的显存类型")?;
+
+        let mem = device
+            .allocate_memory(
+                &vk::MemoryAllocateInfo {
+                    allocation_size: req.size,
+                    memory_type_index: idx,
+                    ..Default::default()
+                },
+                None,
+            )
+            .map_err(|e| format!("allocate_memory: {e:?}"))?;
+
+        device
+            .bind_buffer_memory(buf, mem, 0)
+            .map_err(|e| format!("bind_buffer_memory: {e:?}"))?;
+
+        let mapped = device
+            .map_memory(mem, 0, req.size, vk::MemoryMapFlags::empty())
+            .map_err(|e| format!("map_memory: {e:?}"))? as *mut u8;
+
+        Ok(Self { buf, mem, mapped })
+    }
+
+    unsafe fn destroy(&mut self, device: &ash::Device) {
+        device.unmap_memory(self.mem);
+        device.destroy_buffer(self.buf, None);
+        device.free_memory(self.mem, None);
+    }
+}
+
+fn find_memory_type(
+    props: &vk::PhysicalDeviceMemoryProperties,
+    filter: u32,
+    want: vk::MemoryPropertyFlags,
+) -> Option<u32> {
+    (0..props.memory_type_count).find(|i| {
+        let bit = 1u32 << i;
+        filter & bit != 0 && props.memory_types[*i as usize].property_flags.contains(want)
+    })
+}
+
+fn spv_words(bytes: &[u8]) -> Vec<u32> {
+    let mut words = vec![0u32; bytes.len().div_ceil(4)];
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), words.as_mut_ptr() as *mut u8, bytes.len());
+    }
+    words
 }
 
 // ---------------------------------------------------------------- 交换链
@@ -346,6 +475,13 @@ impl Chain {
 
 // ---------------------------------------------------------------- 渲染器
 
+struct Gfx {
+    layout: vk::PipelineLayout,
+    pipeline: vk::Pipeline,
+    quad: Buffer,
+    instances: Buffer,
+}
+
 struct Renderer {
     instance: ash::Instance,
     surface_loader: ash::khr::surface::Instance,
@@ -361,6 +497,7 @@ struct Renderer {
     render_done: vk::Semaphore,
     in_flight: vk::Fence,
     chain: Chain,
+    gfx: Gfx,
     want: Option<vk::Extent2D>,
     start: Instant,
 }
@@ -473,6 +610,40 @@ impl Renderer {
                 None,
             )?;
 
+            let mem_props = instance.get_physical_device_memory_properties(physical);
+
+            // 单位四边形：两个三角形，覆盖 [-1,1]²
+            let quad_verts: [f32; 12] = [
+                -1.0, -1.0, 1.0, -1.0, 1.0, 1.0, //
+                -1.0, -1.0, 1.0, 1.0, -1.0, 1.0,
+            ];
+            let quad = Buffer::new(
+                &device,
+                &mem_props,
+                std::mem::size_of_val(&quad_verts) as u64,
+                vk::BufferUsageFlags::VERTEX_BUFFER,
+            )?;
+            std::ptr::copy_nonoverlapping(
+                quad_verts.as_ptr() as *const u8,
+                quad.mapped,
+                std::mem::size_of_val(&quad_verts),
+            );
+
+            let instances = Buffer::new(
+                &device,
+                &mem_props,
+                (MAX_POINTERS * 16) as u64,
+                vk::BufferUsageFlags::VERTEX_BUFFER,
+            )?;
+
+            let (layout, pipeline) = create_pipeline(&device, render_pass)?;
+            let gfx = Gfx {
+                layout,
+                pipeline,
+                quad,
+                instances,
+            };
+
             let sem_info = vk::SemaphoreCreateInfo::default();
             let img_available = device.create_semaphore(&sem_info, None).map_err(vkfmt)?;
             let render_done = device.create_semaphore(&sem_info, None).map_err(vkfmt)?;
@@ -509,6 +680,7 @@ impl Renderer {
                 render_done,
                 in_flight,
                 chain,
+                gfx,
                 want: None,
                 start: Instant::now(),
             })
@@ -565,7 +737,6 @@ impl Renderer {
                 Some(old_swapchain),
             )?;
 
-            // 新链已建立，旧视图/帧缓冲/交换链才能拆
             std::mem::swap(&mut self.chain, &mut new_chain);
             new_chain.destroy(&self.device);
             Ok(())
@@ -593,19 +764,36 @@ impl Renderer {
 
             self.device.reset_fences(&[self.in_flight])?;
 
+            // ---- 把当前手指写进实例缓冲（每实例 4 个 f32：x, y, 半径, 未用）----
+            let count = {
+                let list = TOUCH.lock().unwrap_or_else(|e| e.into_inner());
+                let n = list.len().min(MAX_POINTERS);
+                let mut data = [0f32; MAX_POINTERS * 4];
+                for (i, p) in list.iter().take(n).enumerate() {
+                    data[i * 4] = p.x;
+                    data[i * 4 + 1] = p.y;
+                    data[i * 4 + 2] = TOUCH_RADIUS;
+                    data[i * 4 + 3] = 0.0;
+                }
+                std::ptr::copy_nonoverlapping(
+                    data.as_ptr() as *const u8,
+                    self.gfx.instances.mapped,
+                    MAX_POINTERS * 16,
+                );
+                n as u32
+            };
+
             let cb = self.cmd_buf;
             self.device
                 .reset_command_buffer(cb, vk::CommandBufferResetFlags::empty())?;
             self.device
                 .begin_command_buffer(cb, &vk::CommandBufferBeginInfo::default())?;
 
-            // 时间驱动的颜色：证明在持续出帧
-            let r = 0.5 + 0.5 * (t * 0.7).sin();
-            let g = 0.5 + 0.5 * (t * 0.9 + 2.1).sin();
-            let b = 0.5 + 0.5 * (t * 1.1 + 4.2).sin();
+            // 底色：很暗的蓝，微弱脉动，证明在出帧
+            let pulse = 0.02 + 0.015 * (t * 0.6).sin();
             let clear = [vk::ClearValue {
                 color: vk::ClearColorValue {
-                    float32: [r, g, b, 1.0],
+                    float32: [0.03, 0.035 + pulse, 0.06, 1.0],
                 },
             }];
 
@@ -624,6 +812,53 @@ impl Renderer {
                 },
                 vk::SubpassContents::INLINE,
             );
+
+            if count > 0 {
+                self.device.cmd_bind_pipeline(
+                    cb,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    self.gfx.pipeline,
+                );
+                let vbs = [self.gfx.quad.buf, self.gfx.instances.buf];
+                let offsets = [0u64, 0u64];
+                self.device.cmd_bind_vertex_buffers(cb, 0, &vbs, &offsets);
+
+                let screen = [self.chain.extent.width as f32, self.chain.extent.height as f32];
+                self.device.cmd_push_constants(
+                    cb,
+                    self.gfx.layout,
+                    vk::ShaderStageFlags::VERTEX,
+                    0,
+                    std::slice::from_raw_parts(
+                        screen.as_ptr() as *const u8,
+                        std::mem::size_of_val(&screen),
+                    ),
+                );
+
+                self.device.cmd_set_viewport(
+                    cb,
+                    0,
+                    &[vk::Viewport {
+                        x: 0.0,
+                        y: 0.0,
+                        width: self.chain.extent.width as f32,
+                        height: self.chain.extent.height as f32,
+                        min_depth: 0.0,
+                        max_depth: 1.0,
+                    }],
+                );
+                self.device.cmd_set_scissor(
+                    cb,
+                    0,
+                    &[vk::Rect2D {
+                        offset: vk::Offset2D { x: 0, y: 0 },
+                        extent: self.chain.extent,
+                    }],
+                );
+                self.device
+                    .cmd_draw(cb, 6, count, 0, 0);
+            }
+
             self.device.cmd_end_render_pass(cb);
             self.device.end_command_buffer(cb)?;
 
@@ -675,6 +910,11 @@ impl Drop for Renderer {
         unsafe {
             let _ = self.device.device_wait_idle();
             self.chain.destroy(&self.device);
+            self.device.destroy_pipeline(self.gfx.pipeline, None);
+            self.device
+                .destroy_pipeline_layout(self.gfx.layout, None);
+            self.gfx.quad.destroy(&self.device);
+            self.gfx.instances.destroy(&self.device);
             self.device.destroy_fence(self.in_flight, None);
             self.device.destroy_semaphore(self.render_done, None);
             self.device.destroy_semaphore(self.img_available, None);
@@ -730,7 +970,6 @@ fn pick_device(
         for pd in devices {
             let props = instance.get_physical_device_properties(pd);
             let families = instance.get_physical_device_queue_family_properties(pd);
-            // 同时需要 VK_KHR_swapchain（设备扩展）
             let dev_exts = instance
                 .enumerate_device_extension_properties(pd)
                 .unwrap_or_default();
@@ -801,5 +1040,177 @@ fn create_render_pass(device: &ash::Device, format: vk::Format) -> Result<vk::Re
                 None,
             )
             .map_err(|e| format!("create_render_pass: {e:?}"))
+    }
+}
+
+fn create_pipeline(
+    device: &ash::Device,
+    render_pass: vk::RenderPass,
+) -> Result<(vk::PipelineLayout, vk::Pipeline), String> {
+    unsafe {
+        let vert = spv_words(include_bytes!("../shaders/touch.vert.spv"));
+        let frag = spv_words(include_bytes!("../shaders/touch.frag.spv"));
+
+        let vert_mod = device
+            .create_shader_module(
+                &vk::ShaderModuleCreateInfo {
+                    code_size: vert.len() * 4,
+                    p_code: vert.as_ptr(),
+                    ..Default::default()
+                },
+                None,
+            )
+            .map_err(|e| format!("create_shader_module(vert): {e:?}"))?;
+        let frag_mod = device
+            .create_shader_module(
+                &vk::ShaderModuleCreateInfo {
+                    code_size: frag.len() * 4,
+                    p_code: frag.as_ptr(),
+                    ..Default::default()
+                },
+                None,
+            )
+            .map_err(|e| format!("create_shader_module(frag): {e:?}"))?;
+
+        let main = c"main";
+        let stages = [
+            vk::PipelineShaderStageCreateInfo {
+                stage: vk::ShaderStageFlags::VERTEX,
+                module: vert_mod,
+                p_name: main.as_ptr(),
+                ..Default::default()
+            },
+            vk::PipelineShaderStageCreateInfo {
+                stage: vk::ShaderStageFlags::FRAGMENT,
+                module: frag_mod,
+                p_name: main.as_ptr(),
+                ..Default::default()
+            },
+        ];
+
+        let bindings = [
+            vk::VertexInputBindingDescription {
+                binding: 0,
+                stride: 8,
+                input_rate: vk::VertexInputRate::VERTEX,
+                ..Default::default()
+            },
+            vk::VertexInputBindingDescription {
+                binding: 1,
+                stride: 16,
+                input_rate: vk::VertexInputRate::INSTANCE,
+                ..Default::default()
+            },
+        ];
+        let attrs = [
+            vk::VertexInputAttributeDescription {
+                location: 0,
+                binding: 0,
+                format: vk::Format::R32G32_SFLOAT,
+                offset: 0,
+                ..Default::default()
+            },
+            vk::VertexInputAttributeDescription {
+                location: 1,
+                binding: 1,
+                format: vk::Format::R32G32B32A32_SFLOAT,
+                offset: 0,
+                ..Default::default()
+            },
+        ];
+        let vertex_input = vk::PipelineVertexInputStateCreateInfo {
+            vertex_binding_description_count: bindings.len() as u32,
+            p_vertex_binding_descriptions: bindings.as_ptr(),
+            vertex_attribute_description_count: attrs.len() as u32,
+            p_vertex_attribute_descriptions: attrs.as_ptr(),
+            ..Default::default()
+        };
+        let input_assembly = vk::PipelineInputAssemblyStateCreateInfo {
+            topology: vk::PrimitiveTopology::TRIANGLE_LIST,
+            primitive_restart_enable: vk::FALSE,
+            ..Default::default()
+        };
+        let viewport_state = vk::PipelineViewportStateCreateInfo {
+            viewport_count: 1,
+            scissor_count: 1,
+            ..Default::default()
+        };
+        let raster = vk::PipelineRasterizationStateCreateInfo {
+            depth_clamp_enable: vk::FALSE,
+            rasterizer_discard_enable: vk::FALSE,
+            polygon_mode: vk::PolygonMode::FILL,
+            cull_mode: vk::CullModeFlags::NONE,
+            front_face: vk::FrontFace::COUNTER_CLOCKWISE,
+            depth_bias_enable: vk::FALSE,
+            line_width: 1.0,
+            ..Default::default()
+        };
+        let multisample = vk::PipelineMultisampleStateCreateInfo {
+            rasterization_samples: vk::SampleCountFlags::TYPE_1,
+            sample_shading_enable: vk::FALSE,
+            min_sample_shading: 1.0,
+            ..Default::default()
+        };
+        let blend_attachment = [vk::PipelineColorBlendAttachmentState {
+            blend_enable: vk::TRUE,
+            src_color_blend_factor: vk::BlendFactor::SRC_ALPHA,
+            dst_color_blend_factor: vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
+            color_blend_op: vk::BlendOp::ADD,
+            src_alpha_blend_factor: vk::BlendFactor::ONE,
+            dst_alpha_blend_factor: vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
+            alpha_blend_op: vk::BlendOp::ADD,
+            color_write_mask: vk::ColorComponentFlags::RGBA,
+        }];
+        let color_blend = vk::PipelineColorBlendStateCreateInfo {
+            logic_op_enable: vk::FALSE,
+            attachment_count: 1,
+            p_attachments: blend_attachment.as_ptr(),
+            ..Default::default()
+        };
+        let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+        let dynamic = vk::PipelineDynamicStateCreateInfo {
+            dynamic_state_count: dynamic_states.len() as u32,
+            p_dynamic_states: dynamic_states.as_ptr(),
+            ..Default::default()
+        };
+
+        let push_range = [vk::PushConstantRange {
+            stage_flags: vk::ShaderStageFlags::VERTEX,
+            offset: 0,
+            size: 8,
+        }];
+        let layout_info = vk::PipelineLayoutCreateInfo {
+            push_constant_range_count: push_range.len() as u32,
+            p_push_constant_ranges: push_range.as_ptr(),
+            ..Default::default()
+        };
+        let layout = device
+            .create_pipeline_layout(&layout_info, None)
+            .map_err(|e| format!("create_pipeline_layout: {e:?}"))?;
+
+        let pipeline_info = vk::GraphicsPipelineCreateInfo {
+            stage_count: stages.len() as u32,
+            p_stages: stages.as_ptr(),
+            p_vertex_input_state: &vertex_input,
+            p_input_assembly_state: &input_assembly,
+            p_viewport_state: &viewport_state,
+            p_rasterization_state: &raster,
+            p_multisample_state: &multisample,
+            p_color_blend_state: &color_blend,
+            p_dynamic_state: &dynamic,
+            layout,
+            render_pass,
+            subpass: 0,
+            ..Default::default()
+        };
+
+        let pipeline = device
+            .create_graphics_pipelines(vk::PipelineCache::null(), &[pipeline_info], None)
+            .map_err(|(_, e)| format!("create_graphics_pipelines: {e:?}"))?[0];
+
+        device.destroy_shader_module(vert_mod, None);
+        device.destroy_shader_module(frag_mod, None);
+
+        Ok((layout, pipeline))
     }
 }
