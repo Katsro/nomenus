@@ -20,11 +20,25 @@ android {
         }
     }
 
+    // 固定签名：CI 每跑一次都是全新 runner，默认 debug keystore 每次都不同，
+    // 那样覆盖安装必然报「签名冲突」。这里用仓库里自带的一把钥匙。
+    signingConfigs {
+        nomenus {
+            storeFile file("../nomenus.keystore")
+            storePassword "nomenus"
+            keyAlias "nomenus"
+            keyPassword "nomenus"
+            storeType "PKCS12"
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig signingConfigs.nomenus
             minifyEnabled false
         }
         debug {
+            signingConfig signingConfigs.nomenus
             jniDebuggable true
         }
     }
