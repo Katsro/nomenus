@@ -17,11 +17,16 @@ pub struct Run {
     pub out: String,
 }
 
-/// 编译 + 执行，一次性。宿主与测试都走这一条。
+/// 编译 + 执行，一次性。测试走这一条。
 pub fn run_text(src: &str) -> Result<Run, String> {
+    let mut ex = executor::Executor::new();
+    run_with(&mut ex, src)
+}
+
+/// 在给定执行器上跑一段。调试通道靠它把变量表跨命令留住。
+pub fn run_with(ex: &mut executor::Executor, src: &str) -> Result<Run, String> {
     let code = translator::text(src)?;
     let mut out = String::new();
-    let mut ex = executor::Executor::new();
     ex.run(&code, &mut out)?;
     Ok(Run { out })
 }

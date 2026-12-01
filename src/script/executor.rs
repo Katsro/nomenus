@@ -109,6 +109,20 @@ mod tests {
     }
 
     #[test]
+    fn last_text_slot_eats_rest() {
+        let r = run_text("$log hello from nomilis").unwrap();
+        assert_eq!(r.out, "hello from nomilis\n");
+    }
+
+    #[test]
+    fn state_survives_across_runs() {
+        let mut ex = Executor::new();
+        crate::script::run_with(&mut ex, "$set hp 42").unwrap();
+        let r = crate::script::run_with(&mut ex, "$get hp").unwrap();
+        assert_eq!(r.out, "42\n");
+    }
+
+    #[test]
     fn quoted_text_keeps_spaces() {
         let r = run_text("$log \"a b\"").unwrap();
         assert_eq!(r.out, "a b\n");

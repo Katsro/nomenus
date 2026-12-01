@@ -45,6 +45,9 @@ const LOG_ERROR: i32 = 6;
 const LOG_RING_CAP: usize = 256;
 static LOG_RING: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
+/// 调试通道的常驻执行器：变量表跨 `/cmd` 保留。
+static DEBUG_VM: Mutex<Option<script::executor::Executor>> = Mutex::new(None);
+
 fn ring_push(line: &str) {
     let mut ring = LOG_RING.lock().unwrap_or_else(|e| e.into_inner());
     if ring.len() == LOG_RING_CAP {
@@ -427,7 +430,9 @@ pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativeRunLine(
         .get_string(&line)
         .map(|s| s.into())
         .unwrap_or_default();
-    let out = match script::run_text(&src) {
+    let mut vm = DEBUG_VM.lock().unwrap_or_else(|e| e.into_inner());
+    let vm = vm.get_or_insert_with(script::executor::Executor::new);
+    let out = match script::run_with(vm, &src) {
         Ok(r) => r.out,
         Err(e) => format!("error: {e}\n"),
     };

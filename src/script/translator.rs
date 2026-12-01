@@ -30,8 +30,17 @@ pub fn text(src: &str) -> Result<Code, String> {
 
         let mut lit = Vec::with_capacity(want);
         let mut k = 1;
-        for slot in row.sig.slots {
+        let last = row.sig.slots.len().saturating_sub(1);
+        for (si, slot) in row.sig.slots.iter().enumerate() {
             for _ in 0..slot.n {
+                // 末尾的文本槽吃剩余全部词：`$log hello from nomilis` 不必加引号
+                if si == last && slot.ty == Type::Text {
+                    let rest = st.words[k..].join(" ");
+                    k = st.words.len();
+                    code.texts.push(unquote(&rest));
+                    lit.push((code.texts.len() - 1) as u32);
+                    continue;
+                }
                 let w = &st.words[k];
                 k += 1;
                 lit.push(match slot.ty {
