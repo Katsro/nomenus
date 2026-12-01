@@ -8,7 +8,6 @@ import android.view.SurfaceHolder;
 import android.view.MotionEvent;
 import android.view.SurfaceView;
 import android.view.View;
-import android.widget.FrameLayout;
 
 /**
  * 唯一的宿主职责：铺一个全屏 SurfaceView，把 Surface 交给 Rust。
@@ -19,7 +18,6 @@ import android.widget.FrameLayout;
 public class MainActivity extends Activity implements SurfaceHolder.Callback, Host.SafeArea {
 
     private SurfaceView surfaceView;
-    private Ui ui;
 
     // ---- Rust 侧入口 ----
     private static native void nativeSurfaceCreated(Surface surface, int width, int height);
@@ -58,18 +56,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ho
         surfaceView = new SurfaceView(this);
         surfaceView.getHolder().addCallback(this);
 
-        FrameLayout stage = new FrameLayout(this);
-        stage.addView(surfaceView, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT));
-
-        ui = new Ui(this);
-        stage.addView(ui.root(), new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT));
-
-        setContentView(stage);
-        Host.installSafeAreaListener(stage, this);
+        setContentView(surfaceView);
+        Host.installSafeAreaListener(surfaceView, this);
 
         // 只有 HUD 页面时触摸才往下走
         surfaceView.setOnTouchListener(this::onTouch);
@@ -97,9 +85,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ho
      * 多指：ACTION_MOVE 一次性带上所有指针，逐根上报；抬起只报离开的那根。
      */
     private boolean onTouch(View v, MotionEvent e) {
-        if (ui != null && !ui.gameInput()) {
-            return false;
-        }
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN:

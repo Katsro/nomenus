@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 mod cozette;
 mod gpu;
 mod lua_host;
+mod ui;
 mod world;
 
 use ash::vk;
@@ -46,6 +47,10 @@ const LOG_ERROR: i32 = 6;
 /// 本地读数服务器要取的日志环形缓冲，满了丢最旧的。
 const LOG_RING_CAP: usize = 256;
 static LOG_RING: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+
+/// 本帧的逻辑屏幕尺寸，触摸命中判定要用。
+static LOGICAL_W: AtomicI32 = AtomicI32::new(0);
+static LOGICAL_H: AtomicI32 = AtomicI32::new(0);
 
 /// 逻辑坐标进缓冲的映射方式。0 原样 / 1 顺 90 / 2 逆 90 / 3 转置。
 /// 运行期可改（调试通道 `nomenus.rot(n)`），启动时按 surface transform 定初值。
@@ -404,7 +409,37 @@ pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativePointer(
     y: jfloat,
     down: jboolean,
 ) {
+    let (w, h) = (
+        LOGICAL_W.load(Ordering::Relaxed) as f32,
+        LOGICAL_H.load(Ordering::Relaxed) as f32,
+    );
+
+    if down != 0 {
+        if !ui::game_input() {
+            // 非 HUD 页：只认按钮，别的一律不喂摇杆
+            if w > 0.0 {
+                ui::click(w, h, x, y);
+            }
+            return;
+        }
+        if w > 0.0 && ui::click(w, h, x, y) {
+            clear_touch();
+            return;
+        }
+    } else if !ui::game_input() {
+        return;
+    }
+
     touch_apply(id, x, y, down != 0);
+}
+
+/// 换页时把摇杆和触点清干净，免得松手事件丢了以后一直亮着。
+fn clear_touch() {
+    TOUCH.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    let mut sticks = STICKS.lock().unwrap_or_else(|e| e.into_inner());
+    for s in sticks.iter_mut() {
+        s.release();
+    }
 }
 
 #[no_mangle]
@@ -1298,6 +1333,16 @@ impl Renderer {
                 2.0,
                 [0.45, 0.85, 0.62, 1.0],
             );
+
+            // 逻辑尺寸 = 缓冲尺寸按朝向还原
+            let (lw, lh) = if self.quarter_turn {
+                (self.chain.extent.height, self.chain.extent.width)
+            } else {
+                (self.chain.extent.width, self.chain.extent.height)
+            };
+            LOGICAL_W.store(lw as i32, Ordering::Relaxed);
+            LOGICAL_H.store(lh as i32, Ordering::Relaxed);
+            ui::draw(&mut inst, lw as f32, lh as f32);
 
             inst.truncate(MAX_INSTANCES);
             let count = inst.len() as u32;
