@@ -778,6 +778,13 @@ impl Chain {
                 vk::CompositeAlphaFlagsKHR::INHERIT
             };
 
+            logi!(
+                "surface caps: extent {}x{} transform {:?} composite {:?}",
+                caps.current_extent.width,
+                caps.current_extent.height,
+                caps.current_transform,
+                caps.supported_composite_alpha
+            );
             let loader = ash::khr::swapchain::Device::new(instance, device);
             let info = vk::SwapchainCreateInfoKHR {
                 surface,
