@@ -151,7 +151,7 @@ fn build_env(lua: &Lua, api: &Table) -> Result<Table, String> {
         .map_err(err)?,
     )
     .map_err(err)?;
-    env.set_metatable(Some(meta));
+    env.set_metatable(Some(meta)).map_err(err)?;
 
     Ok(env)
 }

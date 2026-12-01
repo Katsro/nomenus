@@ -745,6 +745,7 @@ impl Chain {
         format: vk::Format,
         want: Option<vk::Extent2D>,
         old: Option<vk::SwapchainKHR>,
+        quarter_turn: bool,
     ) -> Result<Self, String> {
         unsafe {
             let caps = surface_loader
@@ -762,6 +763,16 @@ impl Chain {
                     width: w.clamp(caps.min_image_extent.width, caps.max_image_extent.width),
                     height: h.clamp(caps.min_image_extent.height, caps.max_image_extent.height),
                 }
+            };
+
+            // ROTATE_90/270 时缓冲是竖的，图像尺寸要按朝向交换
+            let extent = if quarter_turn {
+                vk::Extent2D {
+                    width: extent.height,
+                    height: extent.width,
+                }
+            } else {
+                extent
             };
 
             let mut count = caps.min_image_count + 1;
@@ -902,6 +913,8 @@ struct Renderer {
     in_flight: vk::Fence,
     chain: Chain,
     gfx: Gfx,
+    /// 缓冲是否需要预转 90°
+    quarter_turn: bool,
     want: Option<vk::Extent2D>,
     start: Instant,
     last_frame: Instant,
@@ -978,6 +991,16 @@ impl Renderer {
 
             let queue = device.get_device_queue(queue_family, 0);
 
+            let quarter_turn = {
+                let c = surface_loader
+                    .get_physical_device_surface_capabilities(physical, surface)
+                    .map_err(|e| format!("caps for transform: {e:?}"))?;
+                matches!(
+                    c.current_transform,
+                    vk::SurfaceTransformFlagsKHR::ROTATE_90
+                        | vk::SurfaceTransformFlagsKHR::ROTATE_270
+                )
+            };
             let format = pick_format(&surface_loader, physical, surface)?;
             let render_pass = create_render_pass(&device, format)?;
 
@@ -1014,6 +1037,7 @@ impl Renderer {
                     height: h,
                 }),
                 None,
+                quarter_turn,
             )?;
 
             let mem_props = instance.get_physical_device_memory_properties(physical);
@@ -1097,6 +1121,7 @@ impl Renderer {
                 in_flight,
                 chain,
                 gfx,
+                quarter_turn,
                 want: None,
                 start: Instant::now(),
                 last_frame: Instant::now(),
@@ -1160,6 +1185,7 @@ impl Renderer {
                 self.format,
                 want,
                 Some(old_swapchain),
+                self.quarter_turn,
             )?;
 
             std::mem::swap(&mut self.chain, &mut new_chain);
@@ -1313,15 +1339,21 @@ impl Renderer {
                 let offsets = [0u64, 0u64];
                 self.device.cmd_bind_vertex_buffers(cb, 0, &vbs, &offsets);
 
-                let screen = [self.chain.extent.width as f32, self.chain.extent.height as f32];
+                // 逻辑尺寸 = 缓冲尺寸按朝向还原
+                let (lw, lh) = if self.quarter_turn {
+                    (self.chain.extent.height, self.chain.extent.width)
+                } else {
+                    (self.chain.extent.width, self.chain.extent.height)
+                };
+                let pc = [lw as f32, lh as f32, if self.quarter_turn { 1.0 } else { 0.0 }];
                 self.device.cmd_push_constants(
                     cb,
                     self.gfx.layout,
                     vk::ShaderStageFlags::VERTEX,
                     0,
                     std::slice::from_raw_parts(
-                        screen.as_ptr() as *const u8,
-                        std::mem::size_of_val(&screen),
+                        pc.as_ptr() as *const u8,
+                        std::mem::size_of_val(&pc),
                     ),
                 );
 
@@ -1681,7 +1713,7 @@ fn create_pipeline(
         let push_range = [vk::PushConstantRange {
             stage_flags: vk::ShaderStageFlags::VERTEX,
             offset: 0,
-            size: 8,
+            size: 12,
         }];
         let layout_info = vk::PipelineLayoutCreateInfo {
             push_constant_range_count: push_range.len() as u32,
