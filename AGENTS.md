@@ -1,0 +1,52 @@
+# nomenus
+
+Android 上的 Vulkan 体素游戏宿主。**Java 只提供三样东西：全屏 Surface、安全区、触摸事件**，
+其余（实例、交换链、管线、渲染循环）全在 Rust + ash。包名 `astl.nomenus.game`。
+
+这份文件只写行为规范与不变量。目录树、文件清单、代码现状住在注释里 —— 写在这里的事实会过期。
+
+## 硬规矩
+
+- **用户当面的要求是最高准则**。与这份文件、记忆、惯例冲突时，按他当下说的做，并顺手把冲突的旧规矩改掉。
+- **按他给的步子一步步来，不擅作主张**。觉得哪里不合理就摊开说、由他定，不顺手「我觉得对」也改掉。
+- **注释只写现状**：不变量、顺序要求、魔数的单位与含义、为什么单开一支。不写日期，不写「改动前」，
+  不写已删东西的墓碑，不复述代码已经写明的事。
+- **注释里的中文只进注释**。程序说出口的一切（屏幕上的字、日志、报错）一律 ASCII。
+- **一份信息只留一个规范表示**：同一个数只留一个名字。
+- **开发不管向前兼容**：不留分支、不写兼容层、不留别名。
+- **行动先行**：能动手的立刻动手；数值问题不口算，查代码或写脚本取真数。
+
+## 构建 / 验收
+
+本机没有 Android 工具链，**出包只能走 GitHub Actions ⇒ 推送就是构建**。
+
+- 改完 Rust/Java/着色器：`cargo check` 过一遍 → commit → push → `gh run watch <id>`
+- 失败了先看 `gh run view <id> --log-failed`，不要猜
+- 改着色器要重编 SPIR-V：`glslangValidator -V shaders/ui.vert -o shaders/ui.vert.spv`（`.spv` 进仓库）
+- **视觉验收归用户**：不自己截图、不自己读图。改完只报版本号和改了哪几处，停下让他看
+- 汇报三条：run 结论 / APK 版本号与路径 / 改了哪几个文件
+
+## 不变量（违反必炸）
+
+- **包名与 JNI 符号必须同时改**：`astl.nomenus.game` ⇄ `Java_astl_nomenus_game_MainActivity_*`。
+  只改一处，APK 装得上、一碰触摸就 `UnsatisfiedLinkError`。
+- **签名密钥固定**：`android/nomenus.keystore`（PKCS12，别名 `nomenus`）。换钥匙 ⇒ 覆盖安装报签名冲突，
+  已装用户必须卸载重装。
+- **versionCode 只能增**：CI 用 `github.run_number`。降级安装会被系统直接拒。
+- **Vulkan 的 NDC 是 y 向下为正**：像素 y 直接 `2y/h - 1`，绝不能写 `1 - ...`（那是 GL 口径，画面上下翻转）。
+- **坐标口径只有一份**：触摸坐标 = Surface 像素 = 着色器里的像素。不引入第二个单位（dp/density 已删除）。
+- **实例 kind 是封闭枚举**：`0` 实心圆 / `1` 摇杆弧 / `2` 摇杆头 / `3` 文字矩形。
+  加新类型要同时改 `shaders/ui.frag` 与 Rust 侧的实例组装。
+
+## 已知的坑
+
+- `android-actions/setup-android@v3` 会去装已下架的 `tools` 包 ⇒ 别用，直接调 runner 自带 SDK
+- `sdkmanager` 不在 `PATH`，要 `find` 出绝对路径再写进 `$GITHUB_PATH`
+- Gradle 里 `versionCode (...) ` 不加 `=` 会被 Groovy 当方法调用 ⇒ `Value is null`
+- 每次构建都是干净 runner，默认 debug keystore 每次都不同 ⇒ 必须显式 `signingConfig`
+- `cargo ndk` 只产出 `.so`，APK 由 Gradle 装配；`jniLibs` 不进版本库
+
+## git
+
+- 一次可工作的改动一次提交。主题行写「做了什么」，正文写「为什么」。
+- 推送即触发构建；纯文档改动不触发（workflow 里的 `paths-ignore`）。

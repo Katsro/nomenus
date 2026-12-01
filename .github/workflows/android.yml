@@ -4,6 +4,10 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    # 纯文档改动不触发构建
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
 
 env:
   CARGO_TERM_COLOR: always
