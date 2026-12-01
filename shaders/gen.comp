@@ -31,12 +31,15 @@ uint nodeChild(uint n, uint b, uint k) {
 const uint kSkip = 0x8000u;
 const uint kLeaf = 0x7FFFu;
 
-void setSkip(uint v[4096], uint n, uint b) {
+// 全局的工作区：GLSL 的数组参数是**按值**传的，写成参数就改不到调用方
+uint gv[4096];
+
+void setSkip(uint n, uint b) {
     uint val = 0u;
     bool uni = true;
     for (uint k = 0u; k < 8u && uni; ++k) {
         const uint c = nodeChild(n, b, k);
-        const uint w = v[c >> 1u];
+        const uint w = gv[c >> 1u];
         if ((c & 1u) == 0u && (w & kSkip) == 0u) {
             uni = false;
             break;
@@ -49,7 +52,7 @@ void setSkip(uint v[4096], uint n, uint b) {
         }
     }
     if (uni) {
-        v[n >> 1u] |= kSkip;
+        gv[n >> 1u] |= kSkip;
     }
 }
 
@@ -64,15 +67,14 @@ uint tileAt(ivec3 q) {
 }
 
 void main() {
-    uint v[4096];
     for (uint i = 0u; i < 4096u; ++i) {
-        v[i] = 0u;
+        gv[i] = 0u;
     }
 
     for (int y = 0; y < 16; ++y) {
         for (int z = 0; z < 16; ++z) {
             for (int x = 0; x < 16; ++x) {
-                v[leafIndexAt(ivec3(x, y, z)) >> 1u] = tileAt(ivec3(x, y, z));
+                gv[leafIndexAt(ivec3(x, y, z)) >> 1u] = tileAt(ivec3(x, y, z));
             }
         }
     }
@@ -80,11 +82,11 @@ void main() {
     for (uint l = 0u; l < 4u; ++l) {
         const uint b = 1u << (3u * l + 3u);
         for (uint j = 0u; j < 4096u / b; ++j) {
-            setSkip(v, b + j * 2u * b, b);
+            setSkip(b + j * 2u * b, b);
         }
     }
 
     for (uint i = 0u; i < 2048u; ++i) {
-        out_chunk.words[i] = v[2u * i] | (v[2u * i + 1u] << 16u);
+        out_chunk.words[i] = gv[2u * i] | (gv[2u * i + 1u] << 16u);
     }
 }
