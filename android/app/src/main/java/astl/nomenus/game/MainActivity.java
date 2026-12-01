@@ -1,6 +1,7 @@
 package astl.nomenus.game;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.os.Bundle;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -49,6 +50,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ho
         nativeSetPaths(getFilesDir().getAbsolutePath());
         if (BuildConfig.DEBUG) {
             DebugServer.start();
+            startForegroundService(new Intent(this, KeepAlive.class));
         }
 
         surfaceView = new SurfaceView(this);
