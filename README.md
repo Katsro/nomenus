@@ -154,6 +154,25 @@ glslangValidator -V shaders/ui.frag -o shaders/ui.frag.spv
 
 `.spv` 提交进仓库，`include_bytes!` 直接编进 `.so`，CI 不需要装 glslang。
 
+## 文字
+
+字体是 **Cozette 6×13**（MIT，见 [THIRD_PARTY.md](THIRD_PARTY.md)），
+ASCII 32–126 已经转成 1bpp 位图数组放在 `src/cozette.rs`：
+
+```rust
+pub static GLYPHS: [[u8; 13]; 95];   // 每个 u8 的 bit0..5 = 一行 6 列
+```
+
+渲染时**不需要纹理**：每个亮点直接生成一个像素大小的矩形实例，
+复用同一个管线（kind = 3）。一行 30 个字大约 500 个实例，
+一次 `cmd_draw` 就画完，开销可以忽略。
+
+```rust
+push_text(&mut inst, "NOMENUS", 20.0, top, 3.0, color);
+```
+
+`scale` 是整数倍（1/2/3…），非整数会让像素错位。行高 = `13 * scale`。
+
 ## 版本号
 
 每次构建由 CI 生成，写进 `build.gradle`：
@@ -182,3 +201,6 @@ cd android && ./gradlew assembleDebug
 
 深色底，左半屏按下出现移动摇杆、右半屏出现视角摇杆（带缺口的白环 +
 边缘点），第三根手指落在别处会画一个 32px 的金色圆点。
+
+左上角是 Cozette 渲染的文字：`NOMENUS` 标题、`COZETTE 6X13`、
+以及实时的 `FPS nn  TOUCH n`。

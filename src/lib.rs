@@ -14,6 +14,8 @@ use std::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+mod cozette;
+
 use ash::vk;
 use jni::objects::{JClass, JObject};
 use jni::sys::{jboolean, jfloat, jint, jobject};
@@ -48,7 +50,7 @@ const ARC_OUTER: f32 = ARC_RADIUS + ARC_STROKE * 0.5;
 /// 最多同时跟几根手指（Android 一般 10，留点余量）。
 const MAX_POINTERS: usize = 16;
 /// 实例上限：手指 + 每个摇杆的「环」和「点」。
-const MAX_INSTANCES: usize = MAX_POINTERS + 4;
+const MAX_INSTANCES: usize = 4096;
 
 /// 当前 Surface 宽度（像素），用来决定手指落在左半屏还是右半屏。
 static SCREEN_W: AtomicI32 = AtomicI32::new(0);
@@ -443,6 +445,48 @@ fn spv_words(bytes: &[u8]) -> Vec<u32> {
     words
 }
 
+// ---------------------------------------------------------------- 文字
+
+/// 往实例列表里追加一段文字。
+///
+/// Cozette 是 1bpp 位图，每个亮点直接变成一个像素大小的矩形，
+/// 所以不需要纹理、采样器、描述符 —— 同一个管线就能画。
+fn push_text(inst: &mut Vec<[f32; 12]>, text: &str, x: f32, y: f32, scale: f32, color: [f32; 4]) {
+    let mut cx = x;
+    for ch in text.chars() {
+        let code = ch as u32;
+        let idx = code.wrapping_sub(cozette::FIRST) as usize;
+        if idx < cozette::COUNT {
+            let glyph = &cozette::GLYPHS[idx];
+            let half = scale * 0.5 + 0.5; // 多 0.5 像素，避免相邻块之间裂缝
+            for (row, bits) in glyph.iter().enumerate() {
+                if *bits == 0 {
+                    continue;
+                }
+                for col in 0..cozette::W {
+                    if bits & (1 << col) != 0 {
+                        inst.push([
+                            cx + col as f32 * scale + scale * 0.5,
+                            y + row as f32 * scale + scale * 0.5,
+                            half,
+                            3.0,
+                            0.0,
+                            0.0,
+                            0.0,
+                            half,
+                            color[0],
+                            color[1],
+                            color[2],
+                            color[3],
+                        ]);
+                    }
+                }
+            }
+        }
+        cx += cozette::W as f32 * scale;
+    }
+}
+
 // ---------------------------------------------------------------- 交换链
 
 struct Chain {
@@ -617,6 +661,8 @@ struct Renderer {
     gfx: Gfx,
     want: Option<vk::Extent2D>,
     start: Instant,
+    last_frame: Instant,
+    fps: f32,
 }
 
 impl Renderer {
@@ -749,7 +795,7 @@ impl Renderer {
             let instances = Buffer::new(
                 &device,
                 &mem_props,
-                (MAX_INSTANCES * 32) as u64,
+                (MAX_INSTANCES * 48) as u64,
                 vk::BufferUsageFlags::VERTEX_BUFFER,
             )?;
 
@@ -800,6 +846,8 @@ impl Renderer {
                 gfx,
                 want: None,
                 start: Instant::now(),
+                last_frame: Instant::now(),
+                fps: 60.0,
             })
         }
     }
@@ -827,6 +875,12 @@ impl Renderer {
             }
 
             SCREEN_W.store(self.chain.extent.width as i32, Ordering::Relaxed);
+
+            let now = Instant::now();
+            let dt = now.duration_since(self.last_frame).as_secs_f32().max(1e-4);
+            self.last_frame = now;
+            self.fps += (1.0 / dt - self.fps) * 0.1;
+
             let t = self.start.elapsed().as_secs_f32();
             if let Err(e) = self.draw(t) {
                 loge!("draw: {e:?}");
@@ -883,7 +937,8 @@ impl Renderer {
             self.device.reset_fences(&[self.in_flight])?;
 
             // ---- 组装这一帧的实例：摇杆环 / 摇杆点 / 多余手指圆点 ----
-            let mut inst: Vec<[f32; 8]> = Vec::with_capacity(MAX_INSTANCES);
+            let mut n_touch = 0usize;
+            let mut inst: Vec<[f32; 12]> = Vec::with_capacity(MAX_INSTANCES);
             {
                 let mut sticks = STICKS.lock().unwrap_or_else(|e| e.into_inner());
                 for s in sticks.iter_mut() {
@@ -894,7 +949,10 @@ impl Renderer {
                     let m = s.mag();
                     // 弧：描边随幅度收窄（Lua: 30 - a1*15）
                     let stroke = (ARC_STROKE - ARC_STROKE_TAPER * m).max(3.0);
-                    inst.push([s.sx, s.sy, ARC_OUTER, 1.0, s.cx, s.cy, m, stroke]);
+                    inst.push([
+                        s.sx, s.sy, ARC_OUTER, 1.0, s.cx, s.cy, m, stroke, //
+                        1.0, 1.0, 1.0, 1.0,
+                    ]);
                     // 边缘点：半径 40 → 25（Lua: drawPoint 的 strokeWidth 80 - a1*30）
                     let knob = (KNOB_RADIUS - KNOB_TAPER * m).max(6.0);
                     inst.push([
@@ -906,19 +964,49 @@ impl Renderer {
                         0.0,
                         m,
                         0.0,
+                        1.0,
+                        1.0,
+                        1.0,
+                        1.0,
                     ]);
                 }
                 let list = TOUCH.lock().unwrap_or_else(|e| e.into_inner());
+                n_touch = list.len();
                 for p in list.iter() {
-                    inst.push([p.x, p.y, TOUCH_RADIUS, 0.0, 0.0, 0.0, 0.0, 0.0]);
+                    inst.push([
+                        p.x, p.y, TOUCH_RADIUS, 0.0, 0.0, 0.0, 0.0, 0.0, //
+                        1.0, 0.78, 0.25, 1.0,
+                    ]);
                 }
             }
+            // ---- 文字 ----
+            let (st, _, _, _) = safe_area();
+            let top = 20.0 + st as f32;
+            push_text(&mut inst, "NOMENUS", 20.0, top, 3.0, [1.0, 0.93, 0.72, 1.0]);
+            push_text(
+                &mut inst,
+                "COZETTE 6X13",
+                20.0,
+                top + 13.0 * 3.0 + 10.0,
+                2.0,
+                [0.62, 0.68, 0.85, 1.0],
+            );
+            push_text(
+                &mut inst,
+                &format!("FPS {:.0}  TOUCH {}", self.fps, n_touch),
+                20.0,
+                top + 13.0 * 3.0 + 10.0 + 13.0 * 2.0 + 8.0,
+                2.0,
+                [0.85, 0.88, 0.95, 1.0],
+            );
+
+            inst.truncate(MAX_INSTANCES);
             let count = inst.len() as u32;
             if count > 0 {
                 std::ptr::copy_nonoverlapping(
                     inst.as_ptr() as *const u8,
                     self.gfx.instances.mapped,
-                    inst.len() * 32,
+                    inst.len() * 48,
                 );
             }
 
@@ -1236,7 +1324,7 @@ fn create_pipeline(
             },
             vk::VertexInputBindingDescription {
                 binding: 1,
-                stride: 32,
+                stride: 48,
                 input_rate: vk::VertexInputRate::INSTANCE,
                 ..Default::default()
             },
@@ -1261,6 +1349,13 @@ fn create_pipeline(
                 binding: 1,
                 format: vk::Format::R32G32B32A32_SFLOAT,
                 offset: 16,
+                ..Default::default()
+            },
+            vk::VertexInputAttributeDescription {
+                location: 3,
+                binding: 1,
+                format: vk::Format::R32G32B32A32_SFLOAT,
+                offset: 32,
                 ..Default::default()
             },
         ];
