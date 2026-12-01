@@ -18,7 +18,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 mod cozette;
-mod script;
+mod lua_host;
 
 use ash::vk;
 use jni::objects::{JByteArray, JClass, JObject, JString};
@@ -45,8 +45,10 @@ const LOG_ERROR: i32 = 6;
 const LOG_RING_CAP: usize = 256;
 static LOG_RING: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
-/// 调试通道的常驻执行器：变量表跨 `/cmd` 保留。
-static DEBUG_VM: Mutex<Option<script::executor::Executor>> = Mutex::new(None);
+thread_local! {
+    /// Lua 宿主是 `!Send` 的，绑在调试服务器的线程上；同一线程内跨 `/cmd` 保留。
+    static LUA: std::cell::RefCell<Option<lua_host::Host>> = const { std::cell::RefCell::new(None) };
+}
 
 fn ring_push(line: &str) {
     let mut ring = LOG_RING.lock().unwrap_or_else(|e| e.into_inner());
@@ -410,14 +412,22 @@ fn take_readouts() -> String {
     out
 }
 
-/// 跑一行 nomilis，返回这次输出（也进环形缓冲）。
+/// 跑一段 Lua，返回这次输出（也进环形缓冲）。
 fn run_line(src: &str) -> String {
-    let mut vm = DEBUG_VM.lock().unwrap_or_else(|e| e.into_inner());
-    let vm = vm.get_or_insert_with(script::executor::Executor::new);
-    let out = match script::run_with(vm, src) {
-        Ok(r) => r.out,
-        Err(e) => format!("error: {e}\n"),
-    };
+    let out = LUA.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            match lua_host::Host::new() {
+                Ok(h) => *slot = Some(h),
+                Err(e) => return format!("error: {e}\n"),
+            }
+        }
+        let host = slot.as_mut().expect("host just built");
+        match host.run(src) {
+            Ok(out) => out,
+            Err(e) => format!("error: {e}\n"),
+        }
+    });
     ring_push(&format!("> {src}"));
     for l in out.lines() {
         ring_push(l);

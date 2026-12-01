@@ -12,6 +12,7 @@ crate-type = ["cdylib", "lib"]
 [dependencies]
 jni = "0.21"
 ash = "0.38"
+mlua = { version = "0.12", features = ["lua54", "vendored"] }
 
 [profile.release]
 opt-level = 3
