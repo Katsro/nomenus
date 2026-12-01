@@ -268,6 +268,19 @@ fn build_api(lua: &Lua, api: &Table, sink: &Rc<RefCell<Sink>>) -> Result<(), Str
         .map_err(err)?;
     }
 
+    {
+        api.set(
+            "rot",
+            lua.create_function(|_, mode: i32| {
+                let m = mode.rem_euclid(4);
+                crate::set_rot(m);
+                Ok(m)
+            })
+            .map_err(err)?,
+        )
+        .map_err(err)?;
+    }
+
     Ok(())
 }
 

@@ -5,10 +5,11 @@ layout(location = 1) in vec4 a_shape;    // xy=中心(逻辑px) z=半径/半宽 
 layout(location = 2) in vec4 a_extra;    // xy=方向 z=幅度 w=描边宽/halfH
 layout(location = 3) in vec4 a_color;    // rgba
 
-// xy = 逻辑屏幕尺寸（合成后看到的那一版），z = 是否要转 90° 进缓冲
+// xy = 逻辑屏幕尺寸（合成后看到的那一版）；z = 进缓冲的映射方式
+//   0 原样   1 顺时针 90°   2 逆时针 90°   3 转置
 layout(push_constant) uniform PC {
     vec2 screen;
-    float rot;
+    int rot;
 } pc;
 
 layout(location = 0) out vec2 v_local;
@@ -35,8 +36,14 @@ void main() {
     // 这里把逻辑坐标先转进缓冲朝向，合成后才正。
     vec2 buf = px;
     vec2 bdim = pc.screen;
-    if (pc.rot > 0.5) {
+    if (pc.rot == 1) {
         buf = vec2(pc.screen.y - px.y, px.x);
+        bdim = vec2(pc.screen.y, pc.screen.x);
+    } else if (pc.rot == 2) {
+        buf = vec2(px.y, pc.screen.x - px.x);
+        bdim = vec2(pc.screen.y, pc.screen.x);
+    } else if (pc.rot == 3) {
+        buf = vec2(px.y, px.x);
         bdim = vec2(pc.screen.y, pc.screen.x);
     }
 

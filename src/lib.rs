@@ -47,6 +47,15 @@ const LOG_ERROR: i32 = 6;
 const LOG_RING_CAP: usize = 256;
 static LOG_RING: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
+/// 逻辑坐标进缓冲的映射方式。0 原样 / 1 顺 90 / 2 逆 90 / 3 转置。
+/// 运行期可改（调试通道 `nomenus.rot(n)`），启动时按 surface transform 定初值。
+static ROT: AtomicI32 = AtomicI32::new(0);
+
+/// 调试通道用：改映射方式并记一行日志。
+pub fn set_rot(mode: i32) {
+    ROT.store(mode, Ordering::Relaxed);
+}
+
 thread_local! {
     /// Lua 宿主是 `!Send` 的，绑在调试服务器的线程上；同一线程内跨 `/cmd` 保留。
     static LUA: std::cell::RefCell<Option<lua_host::Host>> = const { std::cell::RefCell::new(None) };
@@ -1001,6 +1010,7 @@ impl Renderer {
                         | vk::SurfaceTransformFlagsKHR::ROTATE_270
                 )
             };
+            ROT.store(if quarter_turn { 1 } else { 0 }, Ordering::Relaxed);
             let format = pick_format(&surface_loader, physical, surface)?;
             let render_pass = create_render_pass(&device, format)?;
 
@@ -1345,16 +1355,16 @@ impl Renderer {
                 } else {
                     (self.chain.extent.width, self.chain.extent.height)
                 };
-                let pc = [lw as f32, lh as f32, if self.quarter_turn { 1.0 } else { 0.0 }];
+                let mut pc = [0u8; 12];
+                pc[0..4].copy_from_slice(&(lw as f32).to_ne_bytes());
+                pc[4..8].copy_from_slice(&(lh as f32).to_ne_bytes());
+                pc[8..12].copy_from_slice(&ROT.load(Ordering::Relaxed).to_ne_bytes());
                 self.device.cmd_push_constants(
                     cb,
                     self.gfx.layout,
                     vk::ShaderStageFlags::VERTEX,
                     0,
-                    std::slice::from_raw_parts(
-                        pc.as_ptr() as *const u8,
-                        std::mem::size_of_val(&pc),
-                    ),
+                    &pc,
                 );
 
                 self.device.cmd_set_viewport(
