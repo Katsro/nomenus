@@ -162,6 +162,50 @@ impl Chunk {
     }
 }
 
+impl Chunk {
+    /// 与 `shaders/gen.comp` 的 `tileAt` 同一套规则：地面 + 一段墙。
+    /// 两侧逐字比对靠它。
+    pub fn demo() -> Self {
+        let mut c = Chunk::empty();
+        for y in 0..SIDE {
+            for z in 0..SIDE {
+                for x in 0..SIDE {
+                    let v: u16 = if y == 0 {
+                        1
+                    } else if z == 8 && (4..12).contains(&x) && (1..=3).contains(&y) {
+                        2
+                    } else {
+                        0
+                    };
+                    if v != 0 {
+                        c.set(x, y, z, v);
+                    }
+                }
+            }
+        }
+        c.rebuild();
+        c
+    }
+
+    /// 落堆后的 2048 字。同质块按头字展开。
+    pub fn pack(&self) -> Vec<u32> {
+        let mut out = vec![0u32; CELLS / 2];
+        let mine = if self.is_uniform() {
+            Some((self.head & CELL_LEAF as u32) as u16)
+        } else {
+            None
+        };
+        for (i, w) in out.iter_mut().enumerate() {
+            let (a, b) = match mine {
+                Some(v) => (v, v),
+                None => (self.slots[2 * i], self.slots[2 * i + 1]),
+            };
+            *w = a as u32 | ((b as u32) << 16);
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

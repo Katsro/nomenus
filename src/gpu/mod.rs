@@ -96,6 +96,190 @@ fn spv_words(bytes: &[u8]) -> Vec<u32> {
     words
 }
 
+/// 跑 `gen.comp` 生成一块 16³，返回落堆后的 2048 字。
+pub unsafe fn gen_chunk(
+    device: &ash::Device,
+    queue: vk::Queue,
+    cmd_pool: vk::CommandPool,
+    mem_props: &vk::PhysicalDeviceMemoryProperties,
+) -> Result<Vec<u32>, String> {
+    let mut storage = Storage::new(device, mem_props, 2048)?;
+    let result = run_gen(device, queue, cmd_pool, &storage);
+    let words = if result.is_ok() {
+        storage.words().to_vec()
+    } else {
+        Vec::new()
+    };
+    storage.destroy(device);
+    result.map(|_| words)
+}
+
+unsafe fn run_gen(
+    device: &ash::Device,
+    queue: vk::Queue,
+    cmd_pool: vk::CommandPool,
+    storage: &Storage,
+) -> Result<(), String> {
+    let set_layout = device
+        .create_descriptor_set_layout(
+            &vk::DescriptorSetLayoutCreateInfo {
+                binding_count: 1,
+                p_bindings: &vk::DescriptorSetLayoutBinding {
+                    binding: 0,
+                    descriptor_type: vk::DescriptorType::STORAGE_BUFFER,
+                    descriptor_count: 1,
+                    stage_flags: vk::ShaderStageFlags::COMPUTE,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            None,
+        )
+        .map_err(|e| format!("gen set_layout: {e:?}"))?;
+
+    let pool = device
+        .create_descriptor_pool(
+            &vk::DescriptorPoolCreateInfo {
+                max_sets: 1,
+                pool_size_count: 1,
+                p_pool_sizes: &vk::DescriptorPoolSize {
+                    ty: vk::DescriptorType::STORAGE_BUFFER,
+                    descriptor_count: 1,
+                },
+                ..Default::default()
+            },
+            None,
+        )
+        .map_err(|e| format!("gen pool: {e:?}"))?;
+
+    let set = device
+        .allocate_descriptor_sets(
+            &vk::DescriptorSetAllocateInfo {
+                descriptor_pool: pool,
+                descriptor_set_count: 1,
+                p_set_layouts: &set_layout,
+                ..Default::default()
+            },
+        )
+        .map_err(|e| format!("gen alloc set: {e:?}"))?[0];
+
+    let info = [vk::DescriptorBufferInfo {
+        buffer: storage.buf,
+        offset: 0,
+        range: vk::WHOLE_SIZE,
+    }];
+    device.update_descriptor_sets(
+        &[vk::WriteDescriptorSet {
+            dst_set: set,
+            dst_binding: 0,
+            descriptor_count: 1,
+            descriptor_type: vk::DescriptorType::STORAGE_BUFFER,
+            p_buffer_info: info.as_ptr(),
+            ..Default::default()
+        }],
+        &[],
+    );
+
+    let layout = device
+        .create_pipeline_layout(
+            &vk::PipelineLayoutCreateInfo {
+                set_layout_count: 1,
+                p_set_layouts: &set_layout,
+                ..Default::default()
+            },
+            None,
+        )
+        .map_err(|e| format!("gen layout: {e:?}"))?;
+
+    let spv = spv_words(include_bytes!("../../shaders/gen.comp.spv"));
+    let module = device
+        .create_shader_module(
+            &vk::ShaderModuleCreateInfo {
+                code_size: spv.len() * 4,
+                p_code: spv.as_ptr(),
+                ..Default::default()
+            },
+            None,
+        )
+        .map_err(|e| format!("gen module: {e:?}"))?;
+
+    let pipeline = device
+        .create_compute_pipelines(
+            vk::PipelineCache::null(),
+            &[vk::ComputePipelineCreateInfo {
+                stage: vk::PipelineShaderStageCreateInfo {
+                    stage: vk::ShaderStageFlags::COMPUTE,
+                    module,
+                    p_name: c"main".as_ptr(),
+                    ..Default::default()
+                },
+                layout,
+                ..Default::default()
+            }],
+            None,
+        )
+        .map_err(|(_, e)| format!("gen pipeline: {e:?}"))?[0];
+
+    let cb = device
+        .allocate_command_buffers(&vk::CommandBufferAllocateInfo {
+            command_pool: cmd_pool,
+            level: vk::CommandBufferLevel::PRIMARY,
+            command_buffer_count: 1,
+            ..Default::default()
+        })
+        .map_err(|e| format!("gen cb: {e:?}"))?[0];
+
+    device
+        .begin_command_buffer(cb, &vk::CommandBufferBeginInfo::default())
+        .map_err(|e| format!("gen begin: {e:?}"))?;
+    device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, pipeline);
+    device.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, layout, 0, &[set], &[]);
+    device.cmd_dispatch(cb, 1, 1, 1);
+    device.cmd_pipeline_barrier(
+        cb,
+        vk::PipelineStageFlags::COMPUTE_SHADER,
+        vk::PipelineStageFlags::HOST,
+        vk::DependencyFlags::empty(),
+        &[vk::MemoryBarrier {
+            src_access_mask: vk::AccessFlags::SHADER_WRITE,
+            dst_access_mask: vk::AccessFlags::HOST_READ,
+            ..Default::default()
+        }],
+        &[],
+        &[],
+    );
+    device
+        .end_command_buffer(cb)
+        .map_err(|e| format!("gen end: {e:?}"))?;
+
+    let fence = device
+        .create_fence(&vk::FenceCreateInfo::default(), None)
+        .map_err(|e| format!("gen fence: {e:?}"))?;
+    device
+        .queue_submit(
+            queue,
+            &[vk::SubmitInfo {
+                command_buffer_count: 1,
+                p_command_buffers: &cb,
+                ..Default::default()
+            }],
+            fence,
+        )
+        .map_err(|e| format!("gen submit: {e:?}"))?;
+    device
+        .wait_for_fences(&[fence], true, u64::MAX)
+        .map_err(|e| format!("gen wait: {e:?}"))?;
+
+    device.destroy_fence(fence, None);
+    device.free_command_buffers(cmd_pool, &[cb]);
+    device.destroy_pipeline(pipeline, None);
+    device.destroy_shader_module(module, None);
+    device.destroy_pipeline_layout(layout, None);
+    device.destroy_descriptor_pool(pool, None);
+    device.destroy_descriptor_set_layout(set_layout, None);
+    Ok(())
+}
+
 /// 跑一次冒烟 compute：v[i] = i*3 + seed，读回并核对。
 /// 返回一行给人看的结论，失败就是 `Err`。
 pub unsafe fn smoke(

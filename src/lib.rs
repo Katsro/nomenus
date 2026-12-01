@@ -1097,6 +1097,32 @@ impl Renderer {
                 Err(e) => loge!("compute smoke failed: {e}"),
             }
 
+            // GPU 生成一块，与 CPU 用同一套规则生成的结果逐字比对
+            match gpu::gen_chunk(&device, queue, cmd_pool, &mem_props) {
+                Ok(words) => {
+                    let cpu = world::Chunk::demo().pack();
+                    let mut diff = 0usize;
+                    for (i, w) in words.iter().enumerate() {
+                        if cpu.get(i) != Some(w) {
+                            if diff == 0 {
+                                logi!(
+                                    "gen diff at word {i}: gpu {:#010x} cpu {:#010x}",
+                                    w,
+                                    cpu.get(i).copied().unwrap_or(0)
+                                );
+                            }
+                            diff += 1;
+                        }
+                    }
+                    if diff == 0 {
+                        logi!("gen ok: {} words match cpu", words.len());
+                    } else {
+                        loge!("gen mismatch: {diff}/{} words", words.len());
+                    }
+                }
+                Err(e) => loge!("gen failed: {e}"),
+            }
+
             // 单位四边形：两个三角形，覆盖 [-1,1]²
             let quad_verts: [f32; 12] = [
                 -1.0, -1.0, 1.0, -1.0, 1.0, 1.0, //

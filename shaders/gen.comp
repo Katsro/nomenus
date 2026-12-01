@@ -1,0 +1,90 @@
+#version 450
+
+// 生成一块 16³：铺 4096 个槽 → 自下而上置同质位 → 两两打包成 2048 字。
+// 单线程跑一遍就够：一块的生成量对 GPU 是零头，先保证与 CPU 逐字一致。
+// 地形规则先硬编码，等噪声与 Lua 注册表接上再换。
+
+layout(local_size_x = 1) in;
+
+layout(std430, binding = 0) buffer Chunk {
+    uint words[2048];
+} out_chunk;
+
+// 与 Rust 侧 world::Chunk 同一套编号
+uint spread4(uint v) {
+    v &= 0xF;
+    return ((v & 1u) << 1) | ((v & 2u) << 3) | ((v & 4u) << 5) | ((v & 8u) << 7);
+}
+
+uint leafIndexAt(ivec3 q) {
+    return 1u | spread4(uint(q.x)) | (spread4(uint(q.y)) << 1) | (spread4(uint(q.z)) << 2);
+}
+
+uint nodeChild(uint n, uint b, uint k) {
+    const uint m = b >> 1u;
+    return (n & ~b) | (m >> 2u)
+         | ((k & 1u) != 0u ? b : 0u)
+         | ((k & 2u) != 0u ? m : 0u)
+         | ((k & 4u) != 0u ? (m >> 1u) : 0u);
+}
+
+const uint kSkip = 0x8000u;
+const uint kLeaf = 0x7FFFu;
+
+void setSkip(uint v[4096], uint n, uint b) {
+    uint val = 0u;
+    bool uni = true;
+    for (uint k = 0u; k < 8u && uni; ++k) {
+        const uint c = nodeChild(n, b, k);
+        const uint w = v[c >> 1u];
+        if ((c & 1u) == 0u && (w & kSkip) == 0u) {
+            uni = false;
+            break;
+        }
+        const uint x = w & kLeaf;
+        if (k == 0u) {
+            val = x;
+        } else {
+            uni = x == val;
+        }
+    }
+    if (uni) {
+        v[n >> 1u] |= kSkip;
+    }
+}
+
+uint tileAt(ivec3 q) {
+    if (q.y == 0) {
+        return 1u; // 地面
+    }
+    if (q.z == 8 && q.x >= 4 && q.x < 12 && q.y >= 1 && q.y <= 3) {
+        return 2u; // 一段墙
+    }
+    return 0u;
+}
+
+void main() {
+    uint v[4096];
+    for (uint i = 0u; i < 4096u; ++i) {
+        v[i] = 0u;
+    }
+
+    for (int y = 0; y < 16; ++y) {
+        for (int z = 0; z < 16; ++z) {
+            for (int x = 0; x < 16; ++x) {
+                v[leafIndexAt(ivec3(x, y, z)) >> 1u] = tileAt(ivec3(x, y, z));
+            }
+        }
+    }
+
+    for (uint l = 0u; l < 4u; ++l) {
+        const uint b = 1u << (3u * l + 3u);
+        for (uint j = 0u; j < 4096u / b; ++j) {
+            setSkip(v, b + j * 2u * b, b);
+        }
+    }
+
+    for (uint i = 0u; i < 2048u; ++i) {
+        out_chunk.words[i] = v[2u * i] | (v[2u * i + 1u] << 16u);
+    }
+}
