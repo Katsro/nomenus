@@ -108,6 +108,22 @@ pub const ROWS: &[Row] = &[
         },
     },
     Row {
+        name: "judge",
+        sig: Sig {
+            ret: Type::None,
+            rc: 0,
+            slots: N1,
+        },
+    },
+    Row {
+        name: "cfgget",
+        sig: Sig {
+            ret: Type::U32,
+            rc: 1,
+            slots: T1,
+        },
+    },
+    Row {
         name: "clear",
         sig: Sig {
             ret: Type::None,

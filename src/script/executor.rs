@@ -33,6 +33,10 @@ impl Val {
 
 pub struct Executor {
     vars: HashMap<String, u32>,
+    cfg: HashMap<String, u32>,
+    ui: HashMap<String, String>,
+    /// `$judge` 判假时置起，当前这一段剩下的语句不再执行。
+    stop: bool,
 }
 
 impl Default for Executor {
@@ -45,16 +49,24 @@ impl Executor {
     pub fn new() -> Self {
         Self {
             vars: HashMap::new(),
+            cfg: HashMap::new(),
+            ui: HashMap::new(),
+            stop: false,
         }
     }
 
     pub fn run(&mut self, code: &Code, out: &mut String) -> Result<(), String> {
+        self.stop = false;
         for &n in &code.top {
+            if self.stop {
+                break;
+            }
             if let Some(v) = self.eval(code, n, 0)? {
                 out.push_str(&v.text());
                 out.push('\n');
             }
         }
+        self.stop = false;
         Ok(())
     }
 
@@ -117,6 +129,14 @@ impl Executor {
                     "mul" => a.wrapping_mul(b),
                     "div" if b != 0 => a / b,
                     "mod" if b != 0 => a % b,
+                    "lt" => (a < b) as u32,
+                    "gt" => (a > b) as u32,
+                    "le" => (a <= b) as u32,
+                    "ge" => (a >= b) as u32,
+                    "eq" => (a == b) as u32,
+                    "ne" => (a != b) as u32,
+                    "and" => (a != 0 && b != 0) as u32,
+                    "or" => (a != 0 || b != 0) as u32,
                     _ => return Err(format!("$arith: bad op {op}")),
                 };
                 Ok(Some(Val::N(v)))
@@ -126,8 +146,24 @@ impl Executor {
                 self.vars.clear();
                 Ok(None)
             }
-            // 已入表、还没有副作用：UI 文案与配置格要等宿主接上
-            "text" | "cfg" => Ok(None),
+            "judge" => {
+                if slots[0].num() == 0 {
+                    self.stop = true;
+                }
+                Ok(None)
+            }
+            "cfg" => {
+                self.cfg.insert(slots[0].text(), slots[1].num());
+                Ok(None)
+            }
+            "cfgget" => Ok(Some(Val::N(
+                self.cfg.get(&slots[0].text()).copied().unwrap_or(0),
+            ))),
+            // 文案先存起来，等宿主把字符串通道接上再取
+            "text" => {
+                self.ui.insert(slots[0].text(), slots[0].text());
+                Ok(None)
+            }
             other => Err(format!("executor: no arm for ${other}")),
         }
     }
@@ -186,6 +222,29 @@ mod tests {
         crate::script::run_with(&mut ex, "$set hp 42").unwrap();
         let r = crate::script::run_with(&mut ex, "$get hp").unwrap();
         assert_eq!(r.out, "42\n");
+    }
+
+    #[test]
+    fn judge_stops_rest_of_list() {
+        let r = run_text("$judge { $arith eq 1 2 }\n$log after").unwrap();
+        assert_eq!(r.out, "");
+        let r = run_text("$judge { $arith eq 1 1 }\n$log after").unwrap();
+        assert_eq!(r.out, "after\n");
+    }
+
+    #[test]
+    fn cfg_roundtrip() {
+        let r = run_text("$cfg speed 12\n$cfgget speed").unwrap();
+        assert_eq!(r.out, "12\n");
+        let r = run_text("$cfgget missing").unwrap();
+        assert_eq!(r.out, "0\n");
+    }
+
+    #[test]
+    fn comparisons() {
+        assert_eq!(run_text("$arith lt 1 2").unwrap().out, "1\n");
+        assert_eq!(run_text("$arith gt 1 2").unwrap().out, "0\n");
+        assert_eq!(run_text("$arith and 1 0").unwrap().out, "0\n");
     }
 
     #[test]
