@@ -19,8 +19,8 @@ public final class DebugServer {
 
     public static final int PORT = 7431;
 
-    private static final int IDLE_MS = 50;
-    private static final int MAX_BYTES = 65536;
+    private static final int IDLE_MS = 200;
+    private static final int MAX_BYTES = 16 << 20;
 
     private static volatile boolean running;
 

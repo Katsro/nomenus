@@ -459,10 +459,13 @@ fn http_serve(req: &[u8]) -> Vec<u8> {
     let path = parts.next().unwrap_or("/");
 
     let mut token = String::new();
+    let mut expect_len = 0usize;
     for line in lines {
         let lower = line.to_ascii_lowercase();
         if let Some(v) = lower.strip_prefix("x-token:") {
             token = v.trim().to_string();
+        } else if let Some(v) = lower.strip_prefix("x-len:") {
+            expect_len = v.trim().parse().unwrap_or(0);
         }
     }
 
@@ -480,6 +483,11 @@ fn http_serve(req: &[u8]) -> Vec<u8> {
         ("POST", p) if p.starts_with("/so") => {
             if !authed(&token) {
                 (403, "forbidden\n".to_string())
+            } else if expect_len != 0 && body.len() != expect_len {
+                (
+                    400,
+                    format!("truncated: got {} of {} bytes\n", body.len(), expect_len),
+                )
             } else {
                 match install_so(body) {
                     Ok(msg) => (200, msg),

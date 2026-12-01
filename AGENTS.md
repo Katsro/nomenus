@@ -52,6 +52,8 @@ Android 上的 Vulkan 体素游戏宿主。**Java 只提供三样东西：全屏
 - Gradle 里 `versionCode (...) ` 不加 `=` 会被 Groovy 当方法调用 ⇒ `Value is null`
 - 每次构建都是干净 runner，默认 debug keystore 每次都不同 ⇒ 必须显式 `signingConfig`
 - `cargo ndk` 只产出 `.so`，APK 由 Gradle 装配；`jniLibs` 不进版本库
+- 读数服务器单批转发上限 16 MiB、空闲 200ms 即认为收完；传大文件必须带 `X-Len`，
+  否则可能被悄悄截断（`.so` 被截断后 `System.load` 会失败并静默退回自带库）
 
 ## git
 
