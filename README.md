@@ -106,9 +106,10 @@ Rust 侧等价实现（`shaders/ui.frag`）：
 ```glsl
 float mid  = 80.0;                 // 弧半径
 float halfw = stroke * 0.5;        // stroke = 30 - 15*mag
-float r = abs(d_px - mid) - halfw; // <0 在环带内
-float a = (1.0 - smoothstep(-aa, aa, r)) * (mag * 0.502);
-if (diff < radians(40.0) * mag) discard;   // 缺口朝向拖动方向
+float sdf = (abs(delta) >= h)
+    ? abs(d_px - R) - halfw                      // 环带
+    : min(length(p-e1), length(p-e2)) - halfw;   // 圆头端帽
+float a = (1.0 - smoothstep(-aa, aa, sdf)) * (mag * 0.502);
 ```
 
 尺寸全部用**像素**，和 Lua 对齐：
@@ -121,6 +122,7 @@ if (diff < radians(40.0) * mag) discard;   // 缺口朝向拖动方向
 | 透明度 | `setAlpha(a1*128)` | `mag * 128/255` |
 | 缺口 | `360 - a1*80` 扫角 | 半角 `40° × mag` |
 | 抗锯齿 | Canvas 默认 1px | `fwidth` 1px（不做柔化） |
+| 端帽 `Cap.ROUND` | 弧两端是圆头 | 缺口内改用「到两端点的距离 − 半描边」 |
 
 ### 手指分配
 
