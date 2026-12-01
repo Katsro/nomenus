@@ -33,8 +33,13 @@ def http(path, method="GET", body=None, timeout=8):
     req.add_header("X-Token", TOKEN)
     if data:
         req.add_header("X-Len", str(len(data)))
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read().decode("utf-8", "replace")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return f"error: HTTP {e.code} {e.read().decode('utf-8', 'replace')}".strip()
+    except Exception as e:  # noqa: BLE001
+        return f"error: {type(e).__name__}: {e}"
 
 
 def alive():
@@ -49,7 +54,7 @@ def alive():
 def ping():
     if not alive():
         return "down: 端口不通（App 没起，或 debug 通道没开）"
-    return http("/ping").strip()
+    return http("/ping").strip() or "down: 连上了但没回包"
 
 
 def readout():
