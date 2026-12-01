@@ -11,8 +11,8 @@ android {
         minSdk 26
         targetSdk 34
         // CI 注入：每次构建自增，否则覆盖安装会被系统拒（versionCode 不能降）
-        versionCode (System.getenv("VERSION_CODE") ?: "1").toInteger()
-        versionName (System.getenv("VERSION_NAME") ?: "0.0.0")
+        versionCode = (System.getenv("VERSION_CODE") ?: "1").toInteger()
+        versionName = System.getenv("VERSION_NAME") ?: "0.0.0"
 
         ndk {
             // cargo-ndk 产出的 .so 放在 src/main/jniLibs 下，按 ABI 分目录
