@@ -79,7 +79,11 @@ impl Host {
             )
             .map_err(err)?;
 
-        let chunk = self.lua.load(src).set_environment(self.env.clone());
+        let chunk = self
+            .lua
+            .load(src)
+            .set_name("=cmd")
+            .set_environment(self.env.clone());
         let result = chunk.exec();
         self.lua.remove_hook();
 
@@ -136,8 +140,12 @@ fn build_env(lua: &Lua, api: &Table) -> Result<Table, String> {
     meta.set(
         "__newindex",
         lua.create_function(|_, (_t, k, _v): (Table, Value, Value)| {
+            let name = match &k {
+                Value::String(s) => s.to_string_lossy(),
+                other => format!("{other:?}"),
+            };
             Err::<(), _>(mlua::Error::RuntimeError(format!(
-                "cannot assign global {k:?}: scripts must not keep state"
+                "cannot assign global {name}: scripts must not keep state"
             )))
         })
         .map_err(err)?,

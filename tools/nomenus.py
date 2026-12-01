@@ -66,8 +66,6 @@ def readout():
 def run(line):
     if not alive():
         return "down: 端口不通"
-    if not line.strip().startswith("$"):
-        return "error: 一行 nomilis 必须以 $ 开头"
     return http("/cmd", "POST", line)
 
 
