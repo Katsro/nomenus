@@ -7,7 +7,9 @@
 
 #![allow(non_snake_case)]
 
-use std::ffi::{c_char, c_void, CStr, CString};
+use std::ffi::{c_char, c_void, CStr};
+#[cfg(target_os = "android")]
+use std::ffi::CString;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Mutex;
@@ -15,18 +17,21 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 mod cozette;
+mod script;
 
 use ash::vk;
 use jni::objects::{JClass, JObject};
 use jni::sys::{jboolean, jfloat, jint, jobject};
 use jni::JNIEnv;
 
+#[cfg(target_os = "android")]
 #[link(name = "android")]
 extern "C" {
     fn ANativeWindow_fromSurface(env: *mut c_void, surface: jobject) -> *mut c_void;
     fn ANativeWindow_release(window: *mut c_void);
 }
 
+#[cfg(target_os = "android")]
 #[link(name = "log")]
 extern "C" {
     fn __android_log_print(prio: i32, tag: *const c_char, fmt: *const c_char, ...) -> i32;
@@ -57,11 +62,36 @@ static SCREEN_W: AtomicI32 = AtomicI32::new(0);
 
 
 fn log(prio: i32, msg: &str) {
-    let tag = c"nomenus";
-    let fmt = c"%s";
-    let body = CString::new(msg).unwrap_or_default();
-    unsafe { __android_log_print(prio, tag.as_ptr(), fmt.as_ptr(), body.as_ptr()) };
+    #[cfg(target_os = "android")]
+    {
+        let tag = c"nomenus";
+        let fmt = c"%s";
+        let body = CString::new(msg).unwrap_or_default();
+        unsafe { __android_log_print(prio, tag.as_ptr(), fmt.as_ptr(), body.as_ptr()) };
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = prio;
+        eprintln!("{msg}");
+    }
 }
+
+/// 桌面构建只用于跑单测，没有原生窗口。
+#[cfg(target_os = "android")]
+unsafe fn win_from_surface(env: *mut c_void, surface: jobject) -> *mut c_void {
+    ANativeWindow_fromSurface(env, surface)
+}
+#[cfg(not(target_os = "android"))]
+unsafe fn win_from_surface(_env: *mut c_void, _surface: jobject) -> *mut c_void {
+    std::ptr::null_mut()
+}
+
+#[cfg(target_os = "android")]
+unsafe fn win_release(w: *mut c_void) {
+    ANativeWindow_release(w)
+}
+#[cfg(not(target_os = "android"))]
+unsafe fn win_release(_w: *mut c_void) {}
 
 macro_rules! logi {
     ($($t:tt)*) => { log(LOG_INFO, &format!($($t)*)) };
@@ -269,7 +299,7 @@ pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativeSurfaceCreated(
         stop(old);
     }
 
-    let win = unsafe { ANativeWindow_fromSurface(env.get_raw() as *mut c_void, surface.as_raw()) };
+    let win = unsafe { win_from_surface(env.get_raw() as *mut c_void, surface.as_raw()) };
     if win.is_null() {
         loge!("ANativeWindow_fromSurface 返回空指针");
         return;
@@ -358,7 +388,7 @@ struct WindowGuard(*mut c_void);
 
 impl Drop for WindowGuard {
     fn drop(&mut self) {
-        unsafe { ANativeWindow_release(self.0) };
+        unsafe { win_release(self.0) };
     }
 }
 
