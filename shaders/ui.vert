@@ -24,7 +24,9 @@ void main() {
     v_radius = a_shape.z;
 
     vec2 px = a_shape.xy + a_corner * a_shape.z;
+    // Vulkan 的 NDC：y = -1 在屏幕顶部（framebuffer 原点左上）。
+    // 所以像素 y（向下为正）直接乘加即可，不能像 GL 那样写 1.0 - y。
     vec2 ndc = vec2(px.x / pc.screen.x * 2.0 - 1.0,
-                    1.0 - px.y / pc.screen.y * 2.0);
+                    px.y / pc.screen.y * 2.0 - 1.0);
     gl_Position = vec4(ndc, 0.0, 1.0);
 }

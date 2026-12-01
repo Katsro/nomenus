@@ -136,6 +136,15 @@ float a = (1.0 - smoothstep(-aa, aa, sdf)) * (mag * 0.502);
 `t:mix(e, 0.8)`。渲染代码通过 `nomenus::joystick(i) -> (f32, f32)`
 读当前方向，长度 ∈ [0,1]。
 
+### 坐标系
+
+Vulkan 的 NDC **y 向下为正**（framebuffer 原点左上，`y_ndc = -1` 是屏幕顶部），
+和 OpenGL / Android Canvas 相反。顶点着色器里像素 y 直接乘加，不能写
+`1.0 - y`，否则整个画面上下翻转（对称的图形看不出来，带方向的手势会立刻暴露）。
+
+另一种做法是把 viewport 高度设成负数（Vulkan 1.1 核心，无需扩展），
+数学上等价；这里选改着色器，少一个隐式约定。
+
 ### 改着色器
 
 ```
