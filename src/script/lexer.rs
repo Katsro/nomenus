@@ -2,10 +2,10 @@
 //!
 //! 规则（与 talish 一致）：
 //! - 一行一句，空格分词，`#` 到行尾是注释
-//! - `{}` 成对：`{` 结尾的行与下一行拼接，直到 `}` 收尾。用来折长句
+//! - `{` `}` 是记号本身，翻译器靠它们识别子调用；深度不为 0 的行与下一行拼接
 //! - `"..."` 里的空格与 `#` 不切
 
-/// 一条语句 = 一串记号。空行与纯注释行不产生语句。
+/// 一条语句 = 一串记号（含 `{` `}`）。空行与纯注释行不产生语句。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stmt {
     pub line: u32,
@@ -16,12 +16,11 @@ pub fn text(src: &str) -> Result<Vec<Stmt>, String> {
     let mut out = Vec::new();
     let mut buf: Vec<String> = Vec::new();
     let mut start_line = 0u32;
-    let mut depth = 0u32;
+    let mut depth = 0i32;
 
     for (i, raw) in src.lines().enumerate() {
         let line = i as u32 + 1;
         let words = split_line(raw)?;
-
         if words.is_empty() {
             continue;
         }
@@ -31,29 +30,25 @@ pub fn text(src: &str) -> Result<Vec<Stmt>, String> {
             buf.clear();
         }
 
-        let open = words.iter().filter(|w| w.as_str() == "{").count() as u32;
-        let close = words.iter().filter(|w| w.as_str() == "}").count() as u32;
-
-        for w in words {
-            if w == "{" || w == "}" {
-                continue;
+        for w in &words {
+            match w.as_str() {
+                "{" => depth += 1,
+                "}" => {
+                    depth -= 1;
+                    if depth < 0 {
+                        return Err(format!("line {line}: unexpected }}"));
+                    }
+                }
+                _ => {}
             }
-            buf.push(w);
+            buf.push(w.clone());
         }
 
-        depth += open;
-        depth = depth.saturating_sub(close);
-
         if depth == 0 {
-            if buf.is_empty() {
-                return Err(format!("line {line}: empty statement"));
-            }
             out.push(Stmt {
                 line: start_line,
                 words: std::mem::take(&mut buf),
             });
-        } else if open > 0 && depth == open && buf.len() > 1 {
-            // 允许多层 `{}`，只要最终配平
         }
     }
 
@@ -63,14 +58,13 @@ pub fn text(src: &str) -> Result<Vec<Stmt>, String> {
     Ok(out)
 }
 
-/// 把一行切成记号，去掉行尾注释。
+/// 把一行切成记号，去掉行尾注释。`{` `}` 单独成词。
 fn split_line(raw: &str) -> Result<Vec<String>, String> {
     let mut words = Vec::new();
     let mut cur = String::new();
     let mut quoted = false;
-    let mut chars = raw.chars().peekable();
 
-    while let Some(c) = chars.next() {
+    for c in raw.chars() {
         match c {
             '#' if !quoted => break,
             '"' => {
@@ -119,14 +113,15 @@ mod tests {
     }
 
     #[test]
-    fn joins_braced_lines() {
-        let s = text("$set {\n  name\n  42\n}\n").unwrap();
+    fn joins_braced_lines_and_keeps_braces() {
+        let s = text("$log {\n  $cast\n  42\n}\n").unwrap();
         assert_eq!(s.len(), 1);
-        assert_eq!(s[0].words, vec!["$set", "name", "42"]);
+        assert_eq!(s[0].words, vec!["$log", "{", "$cast", "42", "}"]);
     }
 
     #[test]
     fn rejects_unbalanced_braces() {
-        assert!(text("$set {\n 1\n").is_err());
+        assert!(text("$log {\n 42\n").is_err());
+        assert!(text("$log }\n").is_err());
     }
 }

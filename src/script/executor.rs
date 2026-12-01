@@ -1,12 +1,35 @@
-//! 解释器：按顶层顺序走节点，一条指令一个分支。
+//! 解释器：按顶层顺序求值。
 //!
-//! 现在只有平面的结算指令（还没有嵌套调用），返回值直接打出来。
-//! 等 `Call` 接上，`get` / `arith` 的返回值就改成回填父节点。
+//! 每个节点先算子调用、把返回值覆盖进自己的槽，再执行本指令。
+//! 顶层语句的返回值会打印出来（`$get hp` 单独一行就能看到数）。
 
 use std::collections::HashMap;
 
 use super::code::Code;
-use super::signatures;
+use super::signatures::{self, Type};
+
+/// 一个槽的值。文本槽编译期存的是 `Code::texts` 下标，求值期才换成真文本。
+#[derive(Clone, Debug, PartialEq)]
+enum Val {
+    N(u32),
+    T(String),
+}
+
+impl Val {
+    fn text(&self) -> String {
+        match self {
+            Val::N(n) => n.to_string(),
+            Val::T(s) => s.clone(),
+        }
+    }
+
+    fn num(&self) -> u32 {
+        match self {
+            Val::N(n) => *n,
+            Val::T(s) => s.parse().unwrap_or(0),
+        }
+    }
+}
 
 pub struct Executor {
     vars: HashMap<String, u32>,
@@ -27,42 +50,68 @@ impl Executor {
 
     pub fn run(&mut self, code: &Code, out: &mut String) -> Result<(), String> {
         for &n in &code.top {
-            self.step(code, n, out)?;
+            if let Some(v) = self.eval(code, n, 0)? {
+                out.push_str(&v.text());
+                out.push('\n');
+            }
         }
         Ok(())
     }
 
-    fn step(&mut self, code: &Code, node: u32, out: &mut String) -> Result<(), String> {
+    fn eval(&mut self, code: &Code, node: u32, depth: u32) -> Result<Option<Val>, String> {
+        if depth > 32 {
+            return Err("expression nested too deep".into());
+        }
         let inst = code
             .inst
             .get(node as usize)
             .ok_or_else(|| format!("bad node {node}"))?;
         let row = &signatures::ROWS[inst.row as usize];
+        let types = signatures::slot_types(&row.sig);
+
+        // 字面量先落成值
+        let mut slots: Vec<Val> = inst
+            .lit
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| match types.get(i) {
+                Some(Type::Text) => Val::T(code.text(v).to_string()),
+                _ => Val::N(v),
+            })
+            .collect();
+
+        // 子调用覆盖对应槽
+        for call in &inst.call {
+            let v = self
+                .eval(code, call.child, depth + 1)?
+                .unwrap_or(Val::N(0));
+            if let Some(slot) = slots.get_mut(call.first as usize) {
+                *slot = v;
+            }
+        }
 
         match row.name {
             "log" => {
-                out.push_str(code.text(inst.lit[0]));
-                out.push('\n');
+                // 输出走 stdout 语义，交给调用方的 out
+                debug_assert_eq!(slots.len(), 1);
+                Ok(Some(Val::T(format!("{}", slots[0].text()))))
             }
             "set" => {
                 self.vars
-                    .insert(code.text(inst.lit[0]).to_string(), inst.lit[1]);
+                    .insert(slots[0].text(), slots[1].num());
+                Ok(None)
             }
-            "get" => {
-                let v = self
-                    .vars
-                    .get(code.text(inst.lit[0]))
-                    .copied()
-                    .unwrap_or(0);
-                out.push_str(&format!("{v}\n"));
-            }
+            "get" => Ok(Some(Val::N(
+                self.vars.get(&slots[0].text()).copied().unwrap_or(0),
+            ))),
             "del" => {
-                self.vars.remove(code.text(inst.lit[0]));
+                self.vars.remove(&slots[0].text());
+                Ok(None)
             }
             "arith" => {
-                let op = code.text(inst.lit[0]);
-                let (a, b) = (inst.lit[1], inst.lit[2]);
-                let v = match op {
+                let op = slots[0].text();
+                let (a, b) = (slots[1].num(), slots[2].num());
+                let v = match op.as_str() {
                     "add" => a.wrapping_add(b),
                     "sub" => a.wrapping_sub(b),
                     "mul" => a.wrapping_mul(b),
@@ -70,27 +119,24 @@ impl Executor {
                     "mod" if b != 0 => a % b,
                     _ => return Err(format!("$arith: bad op {op}")),
                 };
-                out.push_str(&format!("{v}\n"));
+                Ok(Some(Val::N(v)))
             }
-            "cast" => {
-                out.push_str(code.text(inst.lit[0]));
-                out.push('\n');
-            }
+            "cast" => Ok(Some(Val::T(format!("{}", slots[0].num())))),
             "clear" => {
                 self.vars.clear();
+                Ok(None)
             }
             // 已入表、还没有副作用：UI 文案与配置格要等宿主接上
-            "text" | "cfg" => {}
-            other => return Err(format!("executor: no arm for ${other}")),
+            "text" | "cfg" => Ok(None),
+            other => Err(format!("executor: no arm for ${other}")),
         }
-        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::script::run_text;
     use crate::script::executor::Executor;
+    use crate::script::run_text;
 
     #[test]
     fn logs_text() {
@@ -104,15 +150,34 @@ mod tests {
     }
 
     #[test]
-    fn arith_and_clear() {
-        let r = run_text("$set a 7\n$arith mul 6 7\n$clear\n$get a").unwrap();
-        assert_eq!(r.out, "42\n0\n");
+    fn arith_prints_at_top_level() {
+        let r = run_text("$arith mul 6 7").unwrap();
+        assert_eq!(r.out, "42\n");
     }
 
     #[test]
-    fn last_text_slot_eats_rest() {
-        let r = run_text("$log hello from nomilis").unwrap();
-        assert_eq!(r.out, "hello from nomilis\n");
+    fn nested_cast_of_arith() {
+        let r = run_text("$log { $cast { $arith mul 6 7 } }").unwrap();
+        assert_eq!(r.out, "42\n");
+    }
+
+    #[test]
+    fn nested_get_into_arith() {
+        let r = run_text("$set hp 21\n$log { $cast { $arith mul { $get hp } 2 } }").unwrap();
+        assert_eq!(r.out, "42\n");
+    }
+
+    #[test]
+    fn deep_nesting() {
+        let r = run_text("$log { $cast { $arith add { $arith mul 6 7 } { $arith sub 10 10 } } }")
+            .unwrap();
+        assert_eq!(r.out, "42\n");
+    }
+
+    #[test]
+    fn type_mismatch_is_compile_error() {
+        let e = run_text("$log { $arith mul 6 7 }").unwrap_err();
+        assert!(e.contains("expects Text, got U32"), "{e}");
     }
 
     #[test]
@@ -127,5 +192,11 @@ mod tests {
     fn quoted_text_keeps_spaces() {
         let r = run_text("$log \"a b\"").unwrap();
         assert_eq!(r.out, "a b\n");
+    }
+
+    #[test]
+    fn last_text_slot_eats_rest() {
+        let r = run_text("$log hello from nomilis").unwrap();
+        assert_eq!(r.out, "hello from nomilis\n");
     }
 }

@@ -88,7 +88,7 @@ pub const ROWS: &[Row] = &[
         sig: Sig {
             ret: Type::Text,
             rc: 1,
-            slots: T1,
+            slots: N1,
         },
     },
     Row {
@@ -126,4 +126,15 @@ pub fn row(name: &str) -> Option<(u16, &'static Row)> {
 /// 一条指令收几格参数。
 pub fn slot_count(sig: &Sig) -> usize {
     sig.slots.iter().map(|s| s.n as usize).sum()
+}
+
+/// 把槽展开成逐格的族，翻译器与执行器都按这个下标对齐。
+pub fn slot_types(sig: &Sig) -> Vec<Type> {
+    let mut out = Vec::with_capacity(slot_count(sig));
+    for slot in sig.slots {
+        for _ in 0..slot.n {
+            out.push(slot.ty);
+        }
+    }
+    out
 }

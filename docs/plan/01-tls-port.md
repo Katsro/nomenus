@@ -1,6 +1,6 @@
 # 计划书 01：移植 eubuleus 的 nomilis 脚本层
 
-状态：待拍板，按默认值往下走。
+状态：第 1、2 步完成（2026-12-01 起持续更新）；第 3 步起待做。
 目标：nomenus 有自己的 `.nls` 脚本层，语法与 eubuleus 一致，能力只覆盖 nomenus 现有的东西。
 
 ## 一、目标与非目标
@@ -96,8 +96,8 @@ Java 侧要提供（`Host.java`）：
 
 | 步 | 内容 | 验收 |
 |---|---|---|
-| 1 | `lexer.rs` + `Code`/`Inst` + `signatures` 骨架（10 行表） | `$log hi` 能跑，打印 `hi` |
-| 2 | `translator.rs` 骨架（括号收参数、族校验） | 缺参数/多参数/类型错各有明确报错 |
+| 1 ✅ | `lexer.rs` + `Code`/`Inst` + `signatures` 骨架（9 行表） | `$log hi` 能跑，打印 `hi` |
+| 2 ✅ | `translator.rs` 递归下降（`{ }` 子调用、族校验） | 缺参数/多参数/类型错各有明确报错 |
 | 3 | `executor.rs` 骨架（`set/get/arith/cast/log`） | 能在脚本里算 `(3+4)*2` 并 `$log` |
 | 4 | `book.rs` + `disk.rs`（打印器） | **存→读→逐字相等**的往返测试 |
 | 5 | `tube.rs` + Java 文件接口 + 打开方式 | 手机上点开一个 `.nls` 能执行 |

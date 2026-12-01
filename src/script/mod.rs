@@ -12,6 +12,7 @@ pub mod translator;
 use code::Code;
 
 /// 一段脚本跑完后的结果。
+#[derive(Debug)]
 pub struct Run {
     /// `$log` 累积出来的文本，按行。
     pub out: String,

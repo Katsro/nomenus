@@ -1,75 +1,181 @@
 //! 翻译器：语句 → 树形 IR。
 //!
-//! 逐句按签名表收参数、核族；对不上整句作废，内层一个字节都不产出。
+//! 逐句按签名表收参数、核族；`{ ... }` 是子调用，递归下降。
+//! 对不上整句作废。返回族必须与父节点对应槽的族一致，否则当场报错 ——
+//! 这是把 `$log { $arith mul 6 7 }` 挡在编译期的原因（算术回数字，文本槽要文本）。
 
-use super::code::{Code, Inst};
+use super::code::{Call, Code, Inst};
 use super::lexer;
 use super::signatures::{self, Type};
 
 pub fn text(src: &str) -> Result<Code, String> {
     let stmts = lexer::text(src)?;
-    let mut code = Code::default();
-
+    let mut p = Parser {
+        code: Code::default(),
+    };
     for st in stmts {
-        let head = &st.words[0];
+        let mut pos = 0;
+        let node = p.stmt(&st.words, &mut pos, st.line)?;
+        if pos != st.words.len() {
+            return Err(format!("line {}: trailing tokens", st.line));
+        }
+        p.code.top.push(node);
+    }
+    Ok(p.code)
+}
+
+#[derive(Clone)]
+enum Arg {
+    Lit(String),
+    Node(u32),
+}
+
+struct Parser {
+    code: Code,
+}
+
+impl Parser {
+    /// 读一条语句：`$name` 加若干参数，停在 `}` 或末尾（不消费 `}`）。
+    fn stmt(&mut self, words: &[String], pos: &mut usize, line: u32) -> Result<u32, String> {
+        let head = words
+            .get(*pos)
+            .ok_or_else(|| format!("line {line}: empty statement"))?;
         let name = head
             .strip_prefix('$')
-            .ok_or_else(|| format!("line {}: statement must start with $, got {head}", st.line))?;
+            .ok_or_else(|| format!("line {line}: statement must start with $, got {head}"))?;
+        let (row_idx, row) = signatures::row(name)
+            .ok_or_else(|| format!("line {line}: unknown command ${name}"))?;
+        *pos += 1;
 
-        let (idx, row) = signatures::row(name)
-            .ok_or_else(|| format!("line {}: unknown command ${name}", st.line))?;
+        let mut args = Vec::new();
+        while let Some(w) = words.get(*pos) {
+            if w == "}" {
+                break;
+            }
+            if w == "{" {
+                let child = self.group(words, pos, line)?;
+                args.push(Arg::Node(child));
+            } else {
+                args.push(Arg::Lit(w.clone()));
+                *pos += 1;
+            }
+        }
 
-        let want = signatures::slot_count(&row.sig);
-        let got = st.words.len() - 1;
-        // 末尾是文本槽时可以多吃词，其余槽必须一一对上
-        let tail_text = row
-            .sig
-            .slots
-            .last()
-            .map(|s| s.ty == Type::Text)
-            .unwrap_or(false);
-        if got < want || (got > want && !tail_text) {
+        self.check_and_build(row_idx, name, args, line)
+    }
+
+    fn group(&mut self, words: &[String], pos: &mut usize, line: u32) -> Result<u32, String> {
+        *pos += 1; // 吃掉 '{'
+        let node = self.stmt(words, pos, line)?;
+        if words.get(*pos).map(|s| s.as_str()) != Some("}") {
+            return Err(format!("line {line}: unbalanced {{ }}"));
+        }
+        *pos += 1;
+        Ok(node)
+    }
+
+    fn check_and_build(
+        &mut self,
+        row_idx: u16,
+        name: &str,
+        args: Vec<Arg>,
+        line: u32,
+    ) -> Result<u32, String> {
+        let row = &signatures::ROWS[row_idx as usize];
+        let types = signatures::slot_types(&row.sig);
+        let want = types.len();
+        let tail_text = types.last() == Some(&Type::Text);
+
+        if args.len() < want {
             return Err(format!(
-                "line {}: ${name} takes {want} slot(s), got {got}",
-                st.line
+                "line {line}: ${name} takes {want} slot(s), got {}",
+                args.len()
+            ));
+        }
+        if args.len() > want && !tail_text {
+            return Err(format!(
+                "line {line}: ${name} takes {want} slot(s), got {}",
+                args.len()
             ));
         }
 
         let mut lit = Vec::with_capacity(want);
-        let mut k = 1;
-        let last = row.sig.slots.len().saturating_sub(1);
-        for (si, slot) in row.sig.slots.iter().enumerate() {
-            for _ in 0..slot.n {
-                // 末尾的文本槽吃剩余全部词：`$log hello from nomilis` 不必加引号
-                if si == last && slot.ty == Type::Text {
-                    let rest = st.words[k..].join(" ");
-                    k = st.words.len();
-                    code.texts.push(unquote(&rest));
-                    lit.push((code.texts.len() - 1) as u32);
-                    continue;
-                }
-                let w = &st.words[k];
-                k += 1;
-                lit.push(match slot.ty {
-                    Type::Text => {
-                        code.texts.push(unquote(w));
-                        (code.texts.len() - 1) as u32
+        let mut call = Vec::new();
+        let mut ai = 0;
+
+        for (si, ty) in types.iter().enumerate() {
+            let last = si + 1 == want;
+            match args.get(ai).cloned() {
+                Some(Arg::Node(child)) => {
+                    let ret = signatures::ROWS[self.code.inst[child as usize].row as usize]
+                        .sig
+                        .ret;
+                    if ret != *ty {
+                        return Err(format!(
+                            "line {line}: slot {} of ${name} expects {ty:?}, got {ret:?}",
+                            si + 1
+                        ));
                     }
-                    Type::U32 => parse_num(w, st.line)?,
-                    Type::None => 0,
-                });
+                    call.push(Call {
+                        first: si as u8,
+                        child,
+                    });
+                    lit.push(0);
+                    ai += 1;
+                }
+                Some(Arg::Lit(w)) => {
+                    if *ty == Type::Text && last && args.len() > want {
+                        let mut rest = String::new();
+                        for a in &args[ai..] {
+                            if let Arg::Lit(s) = a {
+                                if !rest.is_empty() {
+                                    rest.push(' ');
+                                }
+                                rest.push_str(&unquote(s));
+                            }
+                        }
+                        ai = args.len();
+                        self.code.texts.push(rest);
+                        lit.push((self.code.texts.len() - 1) as u32);
+                    } else {
+                        lit.push(self.literal(&w, *ty, line, name, si)?);
+                        ai += 1;
+                    }
+                }
+                None => {
+                    return Err(format!(
+                        "line {line}: ${name} takes {want} slot(s), got {}",
+                        args.len()
+                    ))
+                }
             }
         }
 
-        code.inst.push(Inst {
-            row: idx,
+        self.code.inst.push(Inst {
+            row: row_idx,
             lit,
-            call: Vec::new(),
+            call,
         });
-        code.top.push((code.inst.len() - 1) as u32);
+        Ok((self.code.inst.len() - 1) as u32)
     }
 
-    Ok(code)
+    fn literal(
+        &mut self,
+        w: &str,
+        ty: Type,
+        line: u32,
+        name: &str,
+        si: usize,
+    ) -> Result<u32, String> {
+        match ty {
+            Type::Text => {
+                self.code.texts.push(unquote(w));
+                Ok((self.code.texts.len() - 1) as u32)
+            }
+            Type::U32 => parse_num(w, line).map_err(|e| format!("${name} slot {}: {e}", si + 1)),
+            Type::None => Ok(0),
+        }
+    }
 }
 
 /// 去掉包裹的引号；没有引号原样返回。
@@ -84,17 +190,15 @@ fn unquote(w: &str) -> String {
 /// 整数原样；带小数点的是 Q16 原始位（`0.5` ⇒ 32768）。
 fn parse_num(w: &str, line: u32) -> Result<u32, String> {
     if let Some(hex) = w.strip_prefix("0x") {
-        return u32::from_str_radix(hex, 16)
-            .map_err(|_| format!("line {line}: bad hex literal {w}"));
+        return u32::from_str_radix(hex, 16).map_err(|_| format!("bad hex literal {w}"));
     }
     if w.contains('.') {
         let v: f64 = w
             .parse()
-            .map_err(|_| format!("line {line}: bad decimal literal {w}"))?;
+            .map_err(|_| format!("bad decimal literal {w}"))?;
         return Ok((v * 65536.0).round() as u32);
     }
-    w.parse::<u32>()
-        .map_err(|_| format!("line {line}: bad number {w}"))
+    w.parse::<u32>().map_err(|_| format!("bad number {w}"))
 }
 
 #[cfg(test)]
@@ -131,5 +235,15 @@ mod tests {
     fn parses_decimal_as_q16() {
         let c = text("$set hp 0.5").unwrap();
         assert_eq!(c.inst[0].lit[1], 32768);
+    }
+
+    #[test]
+    fn nests_child_nodes() {
+        let c = text("$log { $cast 7 }").unwrap();
+        assert_eq!(c.inst.len(), 2);
+        assert_eq!(c.top, vec![1]);
+        assert_eq!(c.inst[1].call.len(), 1);
+        assert_eq!(c.inst[1].call[0].first, 0);
+        assert_eq!(c.inst[1].call[0].child, 0);
     }
 }
