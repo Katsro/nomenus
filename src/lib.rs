@@ -7,6 +7,7 @@
 
 #![allow(non_snake_case)]
 
+use std::collections::VecDeque;
 use std::ffi::{c_char, c_void, CStr};
 #[cfg(target_os = "android")]
 use std::ffi::CString;
@@ -20,8 +21,8 @@ mod cozette;
 mod script;
 
 use ash::vk;
-use jni::objects::{JClass, JObject};
-use jni::sys::{jboolean, jfloat, jint, jobject};
+use jni::objects::{JClass, JObject, JString};
+use jni::sys::{jboolean, jfloat, jint, jobject, jstring};
 use jni::JNIEnv;
 
 #[cfg(target_os = "android")]
@@ -39,6 +40,18 @@ extern "C" {
 
 const LOG_INFO: i32 = 4;
 const LOG_ERROR: i32 = 6;
+
+/// 本地读数服务器要取的日志环形缓冲，满了丢最旧的。
+const LOG_RING_CAP: usize = 256;
+static LOG_RING: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+
+fn ring_push(line: &str) {
+    let mut ring = LOG_RING.lock().unwrap_or_else(|e| e.into_inner());
+    if ring.len() == LOG_RING_CAP {
+        ring.pop_front();
+    }
+    ring.push_back(line.to_string());
+}
 
 /// 普通触点圆的半径（像素）。
 const TOUCH_RADIUS: f32 = 32.0;
@@ -74,6 +87,7 @@ fn log(prio: i32, msg: &str) {
         let _ = prio;
         eprintln!("{msg}");
     }
+    ring_push(msg);
 }
 
 /// 桌面构建只用于跑单测，没有原生窗口。
@@ -382,6 +396,49 @@ pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativeClearPointers(
     _class: JClass,
 ) {
     TOUCH.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+/// 取走环形缓冲。取走即清空 —— 重复取不会拿到重复行。
+#[no_mangle]
+pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativeTakeReadouts(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let text = {
+        let mut ring = LOG_RING.lock().unwrap_or_else(|e| e.into_inner());
+        let out = ring.iter().cloned().collect::<Vec<_>>().join("\n");
+        ring.clear();
+        out
+    };
+    match env.new_string(text) {
+        Ok(s) => s.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// 跑一行 nomilis。同步执行，返回这次的输出（也进环形缓冲）。
+#[no_mangle]
+pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativeRunLine(
+    mut env: JNIEnv,
+    _class: JClass,
+    line: JString,
+) -> jstring {
+    let src: String = env
+        .get_string(&line)
+        .map(|s| s.into())
+        .unwrap_or_default();
+    let out = match script::run_text(&src) {
+        Ok(r) => r.out,
+        Err(e) => format!("error: {e}\n"),
+    };
+    ring_push(&format!("> {src}"));
+    for l in out.lines() {
+        ring_push(l);
+    }
+    match env.new_string(out) {
+        Ok(s) => s.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
 }
 
 struct WindowGuard(*mut c_void);
