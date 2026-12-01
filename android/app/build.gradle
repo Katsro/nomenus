@@ -3,11 +3,11 @@ plugins {
 }
 
 android {
-    namespace 'com.nomenus'
+    namespace 'astl.nomenus.game'
     compileSdk 34
 
     defaultConfig {
-        applicationId "com.nomenus"
+        applicationId "astl.nomenus.game"
         minSdk 26
         targetSdk 34
         // CI 注入：每次构建自增，否则覆盖安装会被系统拒（versionCode 不能降）

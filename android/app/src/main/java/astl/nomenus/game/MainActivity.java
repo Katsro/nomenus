@@ -1,4 +1,4 @@
-package com.nomenus;
+package astl.nomenus.game;
 
 import android.app.Activity;
 import android.os.Bundle;

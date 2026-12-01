@@ -257,7 +257,7 @@ pub fn safe_area() -> (i32, i32, i32, i32) {
 // ---------------------------------------------------------------- JNI 入口
 
 #[no_mangle]
-pub extern "system" fn Java_com_nomenus_MainActivity_nativeSurfaceCreated(
+pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativeSurfaceCreated(
     env: JNIEnv,
     _class: JClass,
     surface: JObject,
@@ -298,7 +298,7 @@ pub extern "system" fn Java_com_nomenus_MainActivity_nativeSurfaceCreated(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_nomenus_MainActivity_nativeSurfaceChanged(
+pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativeSurfaceChanged(
     _env: JNIEnv,
     _class: JClass,
     width: i32,
@@ -311,7 +311,7 @@ pub extern "system" fn Java_com_nomenus_MainActivity_nativeSurfaceChanged(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_nomenus_MainActivity_nativeSurfaceDestroyed(
+pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativeSurfaceDestroyed(
     _env: JNIEnv,
     _class: JClass,
 ) {
@@ -322,7 +322,7 @@ pub extern "system" fn Java_com_nomenus_MainActivity_nativeSurfaceDestroyed(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_nomenus_MainActivity_nativeSafeAreaChanged(
+pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativeSafeAreaChanged(
     _env: JNIEnv,
     _class: JClass,
     top: jint,
@@ -335,7 +335,7 @@ pub extern "system" fn Java_com_nomenus_MainActivity_nativeSafeAreaChanged(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_nomenus_MainActivity_nativePointer(
+pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativePointer(
     _env: JNIEnv,
     _class: JClass,
     id: jint,
@@ -347,7 +347,7 @@ pub extern "system" fn Java_com_nomenus_MainActivity_nativePointer(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_nomenus_MainActivity_nativeClearPointers(
+pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativeClearPointers(
     _env: JNIEnv,
     _class: JClass,
 ) {
