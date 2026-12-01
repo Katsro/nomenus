@@ -8,6 +8,7 @@ on:
     paths-ignore:
       - "**.md"
       - "docs/**"
+      - "tools/**"
 
 env:
   CARGO_TERM_COLOR: always
