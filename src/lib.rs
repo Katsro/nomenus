@@ -1215,6 +1215,16 @@ impl Renderer {
                 2.0,
                 [0.85, 0.88, 0.95, 1.0],
             );
+            // 构建戳的前半段（run 号），热更后这一行会变
+            let build = STAMP.split('-').next().unwrap_or("dev");
+            push_text(
+                &mut inst,
+                &format!("BUILD {build}"),
+                20.0,
+                top + 13.0 * 3.0 + 10.0 + 13.0 * 4.0 + 16.0,
+                2.0,
+                [0.45, 0.85, 0.62, 1.0],
+            );
 
             inst.truncate(MAX_INSTANCES);
             let count = inst.len() as u32;
