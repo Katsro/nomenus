@@ -35,8 +35,10 @@ Android 上的 Vulkan 体素游戏宿主。**Java 提供四样东西：全屏 Su
 - **versionCode 只能增**：CI 用 `github.run_number`。降级安装会被系统直接拒。
 - **Vulkan 的 NDC 是 y 向下为正**：像素 y 直接 `2y/h - 1`，绝不能写 `1 - ...`（那是 GL 口径，画面上下翻转）。
 - **坐标口径只有一份**：触摸坐标 = Surface 像素 = 着色器里的像素。不引入第二个单位（dp/density 已删除）。
-- **脚本语言叫 nomilis，扩展名 `.nls`**。改名要连同 `signatures` 的族名、存档后缀、
-  Java 侧 `ACTION_VIEW` 的 filter 一起改。
+- **脚本是 Lua（5.4，vendored）**，扩展名 `.lua`。沙箱是白名单：`_ENV` 只有
+  `math`/`string`/`table`/少量基函数和 `nomenus` 表；写全局直接报错；单次执行 50 ms 预算。
+- **脚本只注册数据、不改世界**：`nomenus.tile{}` / `nomenus.light{}` 收表、校验、交给 Rust；
+  帧循环内绝不调用 Lua。
 - **世界 xz 在 65536 格回绕**（4096 块 × 16 格），y 不回绕。块号打包 `x12 | y4 | z12`。
   任何「世界坐标相减」都必须先绕到最近的一向，否则跨回绕点会差出 65520。
   渲染与光照一律先换成**相机相对**坐标再进 f32。
