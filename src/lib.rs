@@ -18,6 +18,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 mod cozette;
+mod gpu;
 mod lua_host;
 mod world;
 
@@ -1009,6 +1010,16 @@ impl Renderer {
             )?;
 
             let mem_props = instance.get_physical_device_memory_properties(physical);
+            logi!(
+                "memory heaps: {} types: {}",
+                mem_props.memory_heap_count,
+                mem_props.memory_type_count
+            );
+
+            match gpu::smoke(&device, queue, cmd_pool, &mem_props, 1000) {
+                Ok(msg) => logi!("{msg}"),
+                Err(e) => loge!("compute smoke failed: {e}"),
+            }
 
             // 单位四边形：两个三角形，覆盖 [-1,1]²
             let quad_verts: [f32; 12] = [
