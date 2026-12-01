@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 mod cozette;
 mod lua_host;
+mod world;
 
 use ash::vk;
 use jni::objects::{JByteArray, JClass, JObject, JString};
