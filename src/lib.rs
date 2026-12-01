@@ -88,10 +88,12 @@ pub extern "system" fn Java_com_nomenus_MainActivity_nativeSurfaceCreated(
     }
 
     let (w, h) = (width.max(1) as u32, height.max(1) as u32);
+    let win_addr = win as usize;
     let (tx, rx) = mpsc::channel();
     let handle = std::thread::Builder::new()
         .name("nomenus-vk".into())
         .spawn(move || {
+            let win = win_addr as *mut c_void;
             let _window = WindowGuard(win);
             match Renderer::new(win, w, h) {
                 Ok(mut r) => {
@@ -206,7 +208,7 @@ impl Chain {
                 pre_transform: caps.current_transform,
                 composite_alpha: composite,
                 present_mode: vk::PresentModeKHR::FIFO,
-                clipped: true,
+                clipped: vk::TRUE,
                 old_swapchain: old.unwrap_or(vk::SwapchainKHR::null()),
                 ..Default::default()
             };
@@ -323,7 +325,7 @@ impl Renderer {
 
             let exts: [*const c_char; 2] = [
                 ash::khr::surface::NAME.as_ptr(),
-                ash::khr::android::surface::NAME.as_ptr(),
+                ash::khr::android_surface::NAME.as_ptr(),
             ];
             let instance = entry
                 .create_instance(
@@ -338,7 +340,7 @@ impl Renderer {
                 .map_err(|e| format!("create_instance: {e:?}"))?;
 
             let surface_loader = ash::khr::surface::Instance::new(&entry, &instance);
-            let android_loader = ash::khr::android::surface::Instance::new(&entry, &instance);
+            let android_loader = ash::khr::android_surface::Instance::new(&entry, &instance);
             let surface = android_loader
                 .create_android_surface(
                     &vk::AndroidSurfaceCreateInfoKHR {
