@@ -398,3 +398,42 @@ mod world_tests {
         assert!(w.is_empty());
     }
 }
+
+#[cfg(test)]
+mod gen_tests {
+    use super::*;
+
+    #[test]
+    fn generate_from_program() {
+        let p = crate::eval::Program::compile("y == 0 ? 3 : 0").unwrap();
+        let c = Chunk::generate(&p, 0);
+        for x in 0..SIDE {
+            assert_eq!(c.get(x, 0, 0), 3, "x={x} y=0");
+            assert_eq!(c.get(x, 1, 0), 0, "x={x} y=1");
+        }
+        // pack 与 get 必须同源：逐个槽位回读
+        let words = c.pack();
+        for y in 0..SIDE {
+            for z in 0..SIDE {
+                for x in 0..SIDE {
+                    let leaf = leaf_index(x, y, z);
+                    let slot = (leaf >> 1) as usize;
+                    let w = words[slot / 2];
+                    let got = if slot % 2 == 0 { w & 0xFFFF } else { w >> 16 } as u16;
+                    // 槽里带着同质位，比较时只看低 15 位
+                    assert_eq!(got & CELL_LEAF, c.get(x, y, z), "pack {x},{y},{z}");
+                }
+            }
+        }
+
+        // 落堆槽按莫顿序排，不能按 x 顺序推字，逐格核对
+        for y in 0..SIDE {
+            for z in 0..SIDE {
+                for x in 0..SIDE {
+                    let want: u16 = if y == 0 { 3 } else { 0 };
+                    assert_eq!(c.get(x, y, z), want, "cell {x},{y},{z}");
+                }
+            }
+        }
+    }
+}

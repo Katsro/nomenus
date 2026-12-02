@@ -63,6 +63,24 @@ static FRAMES: AtomicI32 = AtomicI32::new(0);
 
 pub fn set_terrain(prog: eval::Program) {
     let chunk = world::Chunk::generate(&prog, 0);
+    let mut cells = 0;
+    for y in 0..world::SIDE {
+        for z in 0..world::SIDE {
+            for x in 0..world::SIDE {
+                if chunk.get(x, y, z) != 0 {
+                    cells += 1;
+                }
+            }
+        }
+    }
+    let w = chunk.pack();
+    log(
+        LOG_INFO,
+        &format!(
+            "terrain cpu: {cells} solid cells, w0={:08x} w1={:08x}",
+            w[0], w[1]
+        ),
+    );
     *PENDING_TERRAIN.lock().unwrap_or_else(|e| e.into_inner()) = Some((prog, chunk));
 }
 
@@ -1369,8 +1387,10 @@ impl Renderer {
                                 .find(|i| cpu.get(*i) != Some(&words[*i]))
                                 .unwrap_or(0);
                             loge!(
-                                "terrain mismatch: {diff}/{} words, first at {at}: gpu {:08x} cpu {:08x}",
+                                "terrain mismatch {diff}/{}: word0 gpu {:08x} cpu {:08x}, first {at} gpu {:08x} cpu {:08x}",
                                 words.len(),
+                                words[0],
+                                cpu[0],
                                 words[at],
                                 cpu.get(at).copied().unwrap_or(0)
                             );
