@@ -36,6 +36,8 @@ pub struct LightDef {
 #[derive(Default)]
 struct Sink {
     out: String,
+    /// 地形生成规则，由 `nomenus.terrain{expr=...}` 编译进来
+    terrain: Option<crate::eval::Program>,
     tiles: Vec<TileDef>,
     lights: Vec<LightDef>,
     cfg: HashMap<String, u32>,
@@ -103,6 +105,10 @@ impl Host {
 
     pub fn cfg(&self, key: &str) -> Option<u32> {
         self.sink.borrow().cfg.get(key).copied()
+    }
+
+    pub fn terrain(&self) -> Option<crate::eval::Program> {
+        self.sink.borrow().terrain.clone()
     }
 }
 
@@ -261,6 +267,48 @@ fn build_api(lua: &Lua, api: &Table, sink: &Rc<RefCell<Sink>>) -> Result<(), Str
                     )));
                 }
                 s.lights.push(LightDef { id, radius, rgb: c });
+                Ok(())
+            })
+            .map_err(err)?,
+        )
+        .map_err(err)?;
+    }
+
+    {
+        // 立即求值：给调试通道用，也方便验证表达式
+        api.set(
+            "eval",
+            lua.create_function(|_, (src, vars): (String, Option<Table>)| {
+                let prog = crate::eval::Program::compile(&src)
+                    .map_err(|e| mlua::Error::RuntimeError(format!("eval: {e}")))?;
+                let mut vals = vec![0i32; prog.names.len()];
+                if let Some(t) = vars {
+                    for (i, n) in prog.names.iter().enumerate() {
+                        if let Ok(v) = t.get::<i32>(n.as_str()) {
+                            vals[i] = v;
+                        }
+                    }
+                }
+                prog.run(&vals)
+                    .map_err(|e| mlua::Error::RuntimeError(format!("eval: {e}")))
+            })
+            .map_err(err)?,
+        )
+        .map_err(err)?;
+    }
+
+    {
+        // 注册地形规则：表达式只编译一次，之后 GPU/CPU 都跑同一份程序
+        let sink = sink.clone();
+        api.set(
+            "terrain",
+            lua.create_function(move |_, t: Table| {
+                let src: String = t.get("expr").map_err(|_| {
+                    mlua::Error::RuntimeError("terrain: field 'expr' must be a string".into())
+                })?;
+                let prog = crate::eval::Program::compile(&src)
+                    .map_err(|e| mlua::Error::RuntimeError(format!("terrain: {e}")))?;
+                sink.borrow_mut().terrain = Some(prog);
                 Ok(())
             })
             .map_err(err)?,

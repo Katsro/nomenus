@@ -21,6 +21,7 @@ mod cozette;
 mod gpu;
 mod lua_host;
 mod debug;
+mod eval;
 mod input;
 mod scene;
 mod ui;
