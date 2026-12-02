@@ -1390,7 +1390,9 @@ impl Renderer {
                     Ok(words) => {
                         let cpu = self.demo_chunk.pack();
                         logi!(
-                            "gpu pc echo: n_words={} var_x={} var_y={}",
+                            "gpu echo: e000={} e010={} n_words={} var_x={} var_y={}",
+                            words[2043],
+                            words[2044],
                             words[2045],
                             words[2046] as i32,
                             words[2047] as i32
@@ -1399,7 +1401,7 @@ impl Renderer {
                         let diff = words
                             .iter()
                             .enumerate()
-                            .take(2045)
+                            .take(2043)
                             .filter(|(i, w)| cpu.get(*i) != Some(*w))
                             .count();
                         if diff == 0 {
