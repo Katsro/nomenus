@@ -21,6 +21,7 @@ mod cozette;
 mod gpu;
 mod lua_host;
 mod debug;
+mod input;
 mod scene;
 mod ui;
 mod world;
@@ -49,10 +50,6 @@ const LOG_ERROR: i32 = 6;
 /// 本地读数服务器要取的日志环形缓冲，满了丢最旧的。
 const LOG_RING_CAP: usize = 256;
 static LOG_RING: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
-
-/// 被 UI 捕获的指针 id，-1 表示没有。
-/// 按下被按钮吃掉后，这根手指的后续移动与抬起不再进游戏。
-static UI_CAPTURE: AtomicI32 = AtomicI32::new(-1);
 
 /// 当前选中的格子，打包成 `x | z << 16`，-1 表示没选。
 static PICK: AtomicI32 = AtomicI32::new(-1);
@@ -441,44 +438,47 @@ pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativePointer(
     );
 
     match action {
-        // 按下：决定这次交互指向哪个按钮
+        // 按下：这一刻决定这根手指归谁
         0 => {
-            if !ui::game_input() {
-                if w > 0.0 {
-                    ui::press(w, h, x, y);
-                }
-                return;
-            }
             if w > 0.0 && ui::press(w, h, x, y) {
-                UI_CAPTURE.store(id, Ordering::Relaxed);
-                clear_touch();
+                input::claim(id, input::Layer::Ui);
                 return;
             }
-            if w > 0.0 {
-                set_pick(scene::pick(x, y, w, h));
-            }
-            touch_apply(id, x, y, true);
-        }
-        // 移动：只更新悬停与摇杆，绝不触发交互
-        1 => {
-            if w > 0.0 {
-                ui::hover(w, h, x, y);
-            }
-            if ui::game_input() && UI_CAPTURE.load(Ordering::Relaxed) != id {
+            // UI 没接住：只有 HUD 页才轮到世界
+            if ui::game_input() {
+                input::claim(id, input::Layer::World);
+                if w > 0.0 {
+                    set_pick(scene::pick(x, y, w, h));
+                }
                 touch_apply(id, x, y, true);
             }
         }
-        // 抬起：落在按下时选中的同一个按钮才触发
-        2 => {
-            if UI_CAPTURE.load(Ordering::Relaxed) == id {
-                UI_CAPTURE.store(-1, Ordering::Relaxed);
+        // 移动：喂给按下时选中的那一层
+        1 => match input::layer_of(id) {
+            Some(input::Layer::Ui) => {
                 if w > 0.0 {
-                    ui::release(w, h, x, y);
+                    ui::hover(w, h, x, y);
                 }
-                clear_touch();
-                return;
             }
-            touch_apply(id, x, y, false);
+            Some(input::Layer::World) => {
+                touch_apply(id, x, y, true);
+            }
+            None => {}
+        },
+        // 抬起
+        2 => {
+            let layer = input::layer_of(id);
+            input::release(id);
+            match layer {
+                Some(input::Layer::Ui) => {
+                    if w > 0.0 {
+                        ui::release(w, h, x, y);
+                    }
+                    clear_touch();
+                }
+                Some(input::Layer::World) => touch_apply(id, x, y, false),
+                None => touch_apply(id, x, y, false),
+            }
         }
         _ => {}
     }
@@ -486,6 +486,7 @@ pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativePointer(
 
 /// 换页时把摇杆和触点清干净，免得松手事件丢了以后一直亮着。
 fn clear_touch() {
+    input::clear();
     TOUCH.lock().unwrap_or_else(|e| e.into_inner()).clear();
     let mut sticks = STICKS.lock().unwrap_or_else(|e| e.into_inner());
     for s in sticks.iter_mut() {
@@ -500,7 +501,7 @@ pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativeClearPointers(
 ) {
     clear_touch();
     ui::cancel();
-    UI_CAPTURE.store(-1, Ordering::Relaxed);
+    input::clear();
 }
 
 /// 取走环形缓冲。取走即清空 —— 重复取不会拿到重复行。
