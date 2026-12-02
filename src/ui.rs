@@ -16,6 +16,20 @@ pub enum Page {
 
 static PAGE: AtomicI32 = AtomicI32::new(0);
 
+/// 按下的目标：`页号 * 8 + 按钮下标`，-1 表示没有。
+/// 抬起必须落在同一个目标上才算数——按下那一刻就决定了这次交互的对象。
+static HELD: AtomicI32 = AtomicI32::new(-1);
+/// 指针当前悬停的按钮下标，只影响外观。
+static HOVER: AtomicI32 = AtomicI32::new(-1);
+
+fn page_id(p: Page) -> i32 {
+    match p {
+        Page::Main => 0,
+        Page::Hud => 1,
+        Page::Pause => 2,
+    }
+}
+
 pub fn page() -> Page {
     match PAGE.load(Ordering::Relaxed) {
         1 => Page::Hud,
@@ -102,25 +116,59 @@ fn buttons(w: f32, h: f32) -> Vec<Btn> {
     }
 }
 
-/// 触摸先过 UI。返回 true 表示这一下被 UI 吃掉了，不要再喂摇杆。
-pub fn click(w: f32, h: f32, x: f32, y: f32) -> bool {
-    for (i, b) in buttons(w, h).iter().enumerate() {
-        if !b.hit(x, y) {
-            continue;
+fn hit_index(w: f32, h: f32, x: f32, y: f32) -> Option<usize> {
+    buttons(w, h).iter().position(|b| b.hit(x, y))
+}
+
+/// 按下：这里就决定了这次交互指向哪个按钮。返回是否命中。
+pub fn press(w: f32, h: f32, x: f32, y: f32) -> bool {
+    match hit_index(w, h, x, y) {
+        Some(i) => {
+            HELD.store(page_id(page()) * 8 + i as i32, Ordering::Relaxed);
+            true
         }
-        match (page(), i) {
-            (Page::Main, 0) => set_page(Page::Hud),
-            (Page::Main, 1) => {
-                crate::debug::next_mode();
-            }
-            (Page::Hud, 0) => set_page(Page::Pause),
-            (Page::Pause, 0) => set_page(Page::Hud),
-            (Page::Pause, 1) => set_page(Page::Main),
-            _ => {}
+        None => {
+            HELD.store(-1, Ordering::Relaxed);
+            false
         }
-        return true;
     }
-    false
+}
+
+/// 移动：只更新悬停，不触发任何交互。
+pub fn hover(w: f32, h: f32, x: f32, y: f32) {
+    HOVER.store(
+        hit_index(w, h, x, y).map(|i| i as i32).unwrap_or(-1),
+        Ordering::Relaxed,
+    );
+}
+
+/// 抬起：只有落在按下时选中的同一个按钮上才触发。
+pub fn release(w: f32, h: f32, x: f32, y: f32) -> bool {
+    let held = HELD.swap(-1, Ordering::Relaxed);
+    let now = hit_index(w, h, x, y);
+    let Some(i) = now else {
+        return false;
+    };
+    if held != page_id(page()) * 8 + i as i32 {
+        return false;
+    }
+    match (page(), i) {
+        (Page::Main, 0) => set_page(Page::Hud),
+        (Page::Main, 1) => {
+            crate::debug::next_mode();
+        }
+        (Page::Hud, 0) => set_page(Page::Pause),
+        (Page::Pause, 0) => set_page(Page::Hud),
+        (Page::Pause, 1) => set_page(Page::Main),
+        _ => {}
+    }
+    true
+}
+
+/// 换页或取消时丢掉按下状态。
+pub fn cancel() {
+    HELD.store(-1, Ordering::Relaxed);
+    HOVER.store(-1, Ordering::Relaxed);
 }
 
 fn rect(inst: &mut Vec<[f32; 12]>, x: f32, y: f32, w: f32, h: f32, c: [f32; 4]) {
@@ -187,8 +235,13 @@ pub fn draw(inst: &mut Vec<[f32; 12]>, w: f32, h: f32) {
                 [0.55, 0.75, 0.95, 1.0],
             );
 
-            for b in buttons(w, h) {
-                rect(inst, b.x, b.y, b.w, b.h, [1.0, 1.0, 1.0, 0.10]);
+            let hovered = HOVER.load(Ordering::Relaxed);
+            let pid = page_id(page());
+            let _ = pid;
+            for (bi, b) in buttons(w, h).iter().enumerate() {
+                let hot = hovered == bi as i32;
+                let a = if hot { 0.22 } else { 0.10 };
+                rect(inst, b.x, b.y, b.w, b.h, [1.0, 1.0, 1.0, a]);
                 rect(inst, b.x, b.y, b.w, 2.0, [1.0, 0.78, 0.25, 0.8]);
                 let s = (b.h / 26.0).max(1.0);
                 let tw = b.label.len() as f32 * 6.0 * s;

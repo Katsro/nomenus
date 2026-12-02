@@ -437,15 +437,15 @@ pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativePointer(
     );
 
     match action {
-        // 按下
+        // 按下：决定这次交互指向哪个按钮
         0 => {
             if !ui::game_input() {
                 if w > 0.0 {
-                    ui::click(w, h, x, y);
+                    ui::press(w, h, x, y);
                 }
                 return;
             }
-            if w > 0.0 && ui::click(w, h, x, y) {
+            if w > 0.0 && ui::press(w, h, x, y) {
                 clear_touch();
                 return;
             }
@@ -454,14 +454,21 @@ pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativePointer(
             }
             touch_apply(id, x, y, true);
         }
-        // 移动：只在 HUD 页更新已有指针，绝不触发按钮
+        // 移动：只更新悬停与摇杆，绝不触发交互
         1 => {
+            if w > 0.0 {
+                ui::hover(w, h, x, y);
+            }
             if ui::game_input() {
                 touch_apply(id, x, y, true);
             }
         }
-        // 抬起
+        // 抬起：落在按下时选中的同一个按钮才触发
         2 => {
+            if w > 0.0 && ui::release(w, h, x, y) {
+                clear_touch();
+                return;
+            }
             touch_apply(id, x, y, false);
         }
         _ => {}
@@ -482,7 +489,8 @@ pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativeClearPointers(
     _env: JNIEnv,
     _class: JClass,
 ) {
-    TOUCH.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    clear_touch();
+    ui::cancel();
 }
 
 /// 取走环形缓冲。取走即清空 —— 重复取不会拿到重复行。
