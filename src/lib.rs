@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 mod cozette;
 mod gpu;
 mod lua_host;
+mod scene;
 mod ui;
 mod world;
 
@@ -959,6 +960,8 @@ struct Renderer {
     gfx: Gfx,
     /// 缓冲是否需要预转 90°
     quarter_turn: bool,
+    /// CPU 侧的世界镜像（现在只有演示那一块）
+    demo_chunk: world::Chunk,
     want: Option<vk::Extent2D>,
     start: Instant,
     last_frame: Instant,
@@ -1193,6 +1196,7 @@ impl Renderer {
                 chain,
                 gfx,
                 quarter_turn,
+                demo_chunk: world::Chunk::demo(),
                 want: None,
                 start: Instant::now(),
                 last_frame: Instant::now(),
@@ -1368,6 +1372,10 @@ impl Renderer {
             };
             LOGICAL_W.store(lw as i32, Ordering::Relaxed);
             LOGICAL_H.store(lh as i32, Ordering::Relaxed);
+
+            if ui::game_input() {
+                scene::draw_chunk(&mut inst, &self.demo_chunk, lw as f32, lh as f32);
+            }
             ui::draw(&mut inst, lw as f32, lh as f32);
 
             inst.truncate(MAX_INSTANCES);
