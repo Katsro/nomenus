@@ -1,8 +1,7 @@
 #version 450
 
-// 生成一块 16³：铺 4096 个槽 → 自下而上置同质位 → 两两打包成 2048 字。
-// 单线程跑一遍就够：一块的生成量对 GPU 是零头，先保证与 CPU 逐字一致。
-// 地形规则先硬编码，等噪声与 Lua 注册表接上再换。
+// 生成一块 16³：跑 eval 程序得到每格的瓦片号 → 建同质树 → 打包 2048 字。
+// 单线程跑一遍就够；程序与 CPU 侧完全同源（同一份 eval::Program 编码）。
 
 layout(local_size_x = 1) in;
 
@@ -10,7 +9,92 @@ layout(std430, binding = 0) buffer Chunk {
     uint words[2048];
 } out_chunk;
 
-// 与 Rust 侧 world::Chunk 同一套编号
+layout(std430, binding = 1) buffer Prog {
+    uint prog[]; // (op, arg) 成对
+} in_prog;
+
+layout(push_constant) uniform PC {
+    ivec4 var_idx; // x, y, z, seed 各自在变量表里的下标，-1 = 未用到
+    uint n_words;  // 程序长度（字数）
+    int seed;
+} pc;
+
+// 与 src/eval.rs 的 Op 判别值一一对应，顺序不能改
+const uint OP_LIT = 0u;
+const uint OP_VAR = 1u;
+const uint OP_ADD = 2u;
+const uint OP_SUB = 3u;
+const uint OP_MUL = 4u;
+const uint OP_DIV = 5u;
+const uint OP_MOD = 6u;
+const uint OP_MIN = 7u;
+const uint OP_MAX = 8u;
+const uint OP_NEG = 9u;
+const uint OP_LT = 10u;
+const uint OP_GT = 11u;
+const uint OP_LE = 12u;
+const uint OP_GE = 13u;
+const uint OP_EQ = 14u;
+const uint OP_NE = 15u;
+const uint OP_AND = 16u;
+const uint OP_OR = 17u;
+const uint OP_NOT = 18u;
+const uint OP_SELECT = 19u;
+
+int var_value(uint idx, ivec4 vars) {
+    if (idx == uint(pc.var_idx.x)) return vars.x;
+    if (idx == uint(pc.var_idx.y)) return vars.y;
+    if (idx == uint(pc.var_idx.z)) return vars.z;
+    if (idx == uint(pc.var_idx.w)) return vars.w;
+    return 0;
+}
+
+int eval_at(int x, int y, int z) {
+    int st[16];
+    int sp = 0;
+    ivec4 vars = ivec4(x, y, z, pc.seed);
+
+    for (uint i = 0u; i < pc.n_words; i += 2u) {
+        const uint op = in_prog.prog[i];
+        const int arg = int(in_prog.prog[i + 1u]);
+        if (op == OP_LIT) {
+            st[sp++] = arg;
+        } else if (op == OP_VAR) {
+            st[sp++] = var_value(uint(arg), vars);
+        } else if (op == OP_NEG) {
+            st[sp - 1] = -st[sp - 1];
+        } else if (op == OP_NOT) {
+            st[sp - 1] = st[sp - 1] == 0 ? 1 : 0;
+        } else if (op == OP_SELECT) {
+            const int c = st[--sp];
+            const int b = st[--sp];
+            const int a = st[--sp];
+            st[sp++] = c != 0 ? a : b;
+        } else {
+            const int b = st[--sp];
+            const int a = st[--sp];
+            int v = 0;
+            if (op == OP_ADD) v = a + b;
+            else if (op == OP_SUB) v = a - b;
+            else if (op == OP_MUL) v = a * b;
+            else if (op == OP_DIV) v = b == 0 ? 0 : a / b;
+            else if (op == OP_MOD) v = b == 0 ? 0 : a % b;
+            else if (op == OP_MIN) v = min(a, b);
+            else if (op == OP_MAX) v = max(a, b);
+            else if (op == OP_LT) v = a < b ? 1 : 0;
+            else if (op == OP_GT) v = a > b ? 1 : 0;
+            else if (op == OP_LE) v = a <= b ? 1 : 0;
+            else if (op == OP_GE) v = a >= b ? 1 : 0;
+            else if (op == OP_EQ) v = a == b ? 1 : 0;
+            else if (op == OP_NE) v = a != b ? 1 : 0;
+            else if (op == OP_AND) v = (a != 0 && b != 0) ? 1 : 0;
+            else if (op == OP_OR) v = (a != 0 || b != 0) ? 1 : 0;
+            st[sp++] = v;
+        }
+    }
+    return st[0];
+}
+
 uint spread4(uint v) {
     v &= 0xF;
     return ((v & 1u) << 1) | ((v & 2u) << 3) | ((v & 4u) << 5) | ((v & 8u) << 7);
@@ -31,7 +115,6 @@ uint nodeChild(uint n, uint b, uint k) {
 const uint kSkip = 0x8000u;
 const uint kLeaf = 0x7FFFu;
 
-// 全局的工作区：GLSL 的数组参数是**按值**传的，写成参数就改不到调用方
 uint gv[4096];
 
 void setSkip(uint n, uint b) {
@@ -56,16 +139,6 @@ void setSkip(uint n, uint b) {
     }
 }
 
-uint tileAt(ivec3 q) {
-    if (q.y == 0) {
-        return 1u; // 地面
-    }
-    if (q.z == 8 && q.x >= 4 && q.x < 12 && q.y >= 1 && q.y <= 3) {
-        return 2u; // 一段墙
-    }
-    return 0u;
-}
-
 void main() {
     for (uint i = 0u; i < 4096u; ++i) {
         gv[i] = 0u;
@@ -74,7 +147,7 @@ void main() {
     for (int y = 0; y < 16; ++y) {
         for (int z = 0; z < 16; ++z) {
             for (int x = 0; x < 16; ++x) {
-                gv[leafIndexAt(ivec3(x, y, z)) >> 1u] = tileAt(ivec3(x, y, z));
+                gv[leafIndexAt(ivec3(x, y, z)) >> 1u] = uint(max(eval_at(x, y, z), 0));
             }
         }
     }

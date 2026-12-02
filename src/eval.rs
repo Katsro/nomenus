@@ -5,6 +5,8 @@
 //!
 //! 现在支持：常量、变量（x / y / z / seed 或自定义）、四则、比较、逻辑、三目 `?:`。
 
+/// 判别值与 `shaders/gen.comp` 里的常量一一对应，**顺序不能改**。
+#[repr(u32)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Op {
     /// 压常量（arg）
@@ -244,6 +246,25 @@ impl Parser {
 }
 
 impl Program {
+    /// 摊成 `[op, arg, op, arg, ...]`，GPU 直接读。
+    pub fn encode(&self) -> Vec<u32> {
+        let mut out = Vec::with_capacity(self.code.len() * 2);
+        for (op, arg) in &self.code {
+            out.push(*op as u32);
+            out.push(*arg as u32);
+        }
+        out
+    }
+
+    /// 变量名 → 下标；没出现过返回 -1。
+    pub fn var(&self, name: &str) -> i32 {
+        self.names
+            .iter()
+            .position(|s| s == name)
+            .map(|i| i as i32)
+            .unwrap_or(-1)
+    }
+
     pub fn compile(src: &str) -> Result<Self, String> {
         let toks = lex(src)?;
         if toks.is_empty() {

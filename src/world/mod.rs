@@ -163,8 +163,35 @@ impl Chunk {
 }
 
 impl Chunk {
-    /// 与 `shaders/gen.comp` 的 `tileAt` 同一套规则：地面 + 一段墙。
-    /// 两侧逐字比对靠它。
+    /// 用一份 eval 程序生成整块：每格跑一次，结果就是瓦片号。
+    /// GPU 侧 `gen.comp` 跑的是同一份编码，两侧逐字比对靠它。
+    pub fn generate(prog: &crate::eval::Program, seed: u32) -> Self {
+        let mut c = Chunk::empty();
+        let mut vals = vec![0i32; prog.names.len()];
+        for y in 0..SIDE {
+            for z in 0..SIDE {
+                for x in 0..SIDE {
+                    for (i, name) in prog.names.iter().enumerate() {
+                        vals[i] = match name.as_str() {
+                            "x" => x,
+                            "y" => y,
+                            "z" => z,
+                            "seed" => seed as i32,
+                            _ => 0,
+                        };
+                    }
+                    let v = prog.run(&vals).unwrap_or(0).max(0) as u16;
+                    if v != 0 {
+                        c.set(x, y, z, v);
+                    }
+                }
+            }
+        }
+        c.rebuild();
+        c
+    }
+
+    /// 硬编码的演示地形，留着给测试用。
     pub fn demo() -> Self {
         let mut c = Chunk::empty();
         for y in 0..SIDE {

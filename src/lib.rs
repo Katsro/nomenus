@@ -1154,10 +1154,29 @@ impl Renderer {
                 Err(e) => loge!("compute smoke failed: {e}"),
             }
 
-            // GPU 生成一块，与 CPU 用同一套规则生成的结果逐字比对
-            match gpu::gen_chunk(&device, queue, cmd_pool, &mem_props) {
+            // GPU 生成一块，与 CPU 跑同一份 eval 程序的结果逐字比对
+            let terrain_src = "y == 0 ? 1 : (z == 8 && x >= 4 && x < 12 && y <= 3 ? 2 : 0)";
+            let prog = eval::Program::compile(terrain_src).expect("demo terrain compiles");
+            let var_idx = [prog.var("x"), prog.var("y"), prog.var("z"), prog.var("seed")];
+            logi!(
+                "terrain prog: {} insts, vars x={} y={} z={}",
+                prog.code.len(),
+                var_idx[0],
+                var_idx[1],
+                var_idx[2]
+            );
+
+            match gpu::gen_chunk(
+                &device,
+                queue,
+                cmd_pool,
+                &mem_props,
+                &prog.encode(),
+                var_idx,
+                0,
+            ) {
                 Ok(words) => {
-                    let cpu = world::Chunk::demo().pack();
+                    let cpu = world::Chunk::generate(&prog, 0).pack();
                     let mut diff = 0usize;
                     for (i, w) in words.iter().enumerate() {
                         if cpu.get(i) != Some(w) {

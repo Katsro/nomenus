@@ -97,14 +97,25 @@ fn spv_words(bytes: &[u8]) -> Vec<u32> {
 }
 
 /// 跑 `gen.comp` 生成一块 16³，返回落堆后的 2048 字。
+#[allow(clippy::too_many_arguments)]
 pub unsafe fn gen_chunk(
     device: &ash::Device,
     queue: vk::Queue,
     cmd_pool: vk::CommandPool,
     mem_props: &vk::PhysicalDeviceMemoryProperties,
+    prog: &[u32],
+    var_idx: [i32; 4],
+    seed: i32,
 ) -> Result<Vec<u32>, String> {
     let mut storage = Storage::new(device, mem_props, 2048)?;
-    let result = run_gen(device, queue, cmd_pool, &storage);
+    let mut prog_buf = Storage::new(device, mem_props, prog.len().max(2))?;
+    std::ptr::copy_nonoverlapping(
+        prog.as_ptr() as *const u8,
+        prog_buf.mapped,
+        prog.len() * 4,
+    );
+    let result = run_gen(device, queue, cmd_pool, &storage, &prog_buf, prog.len() as u32, var_idx, seed);
+    prog_buf.destroy(device);
     let words = if result.is_ok() {
         storage.words().to_vec()
     } else {
@@ -119,18 +130,32 @@ unsafe fn run_gen(
     queue: vk::Queue,
     cmd_pool: vk::CommandPool,
     storage: &Storage,
+    prog_buf: &Storage,
+    n_words: u32,
+    var_idx: [i32; 4],
+    seed: i32,
 ) -> Result<(), String> {
     let set_layout = device
         .create_descriptor_set_layout(
             &vk::DescriptorSetLayoutCreateInfo {
-                binding_count: 1,
-                p_bindings: &vk::DescriptorSetLayoutBinding {
-                    binding: 0,
-                    descriptor_type: vk::DescriptorType::STORAGE_BUFFER,
-                    descriptor_count: 1,
-                    stage_flags: vk::ShaderStageFlags::COMPUTE,
-                    ..Default::default()
-                },
+                binding_count: 2,
+                p_bindings: [
+                    vk::DescriptorSetLayoutBinding {
+                        binding: 0,
+                        descriptor_type: vk::DescriptorType::STORAGE_BUFFER,
+                        descriptor_count: 1,
+                        stage_flags: vk::ShaderStageFlags::COMPUTE,
+                        ..Default::default()
+                    },
+                    vk::DescriptorSetLayoutBinding {
+                        binding: 1,
+                        descriptor_type: vk::DescriptorType::STORAGE_BUFFER,
+                        descriptor_count: 1,
+                        stage_flags: vk::ShaderStageFlags::COMPUTE,
+                        ..Default::default()
+                    },
+                ]
+                .as_ptr(),
                 ..Default::default()
             },
             None,
@@ -144,7 +169,7 @@ unsafe fn run_gen(
                 pool_size_count: 1,
                 p_pool_sizes: &vk::DescriptorPoolSize {
                     ty: vk::DescriptorType::STORAGE_BUFFER,
-                    descriptor_count: 1,
+                    descriptor_count: 2,
                 },
                 ..Default::default()
             },
@@ -163,20 +188,37 @@ unsafe fn run_gen(
         )
         .map_err(|e| format!("gen alloc set: {e:?}"))?[0];
 
-    let info = [vk::DescriptorBufferInfo {
-        buffer: storage.buf,
-        offset: 0,
-        range: vk::WHOLE_SIZE,
-    }];
+    let info = [
+        vk::DescriptorBufferInfo {
+            buffer: storage.buf,
+            offset: 0,
+            range: vk::WHOLE_SIZE,
+        },
+        vk::DescriptorBufferInfo {
+            buffer: prog_buf.buf,
+            offset: 0,
+            range: vk::WHOLE_SIZE,
+        },
+    ];
     device.update_descriptor_sets(
-        &[vk::WriteDescriptorSet {
-            dst_set: set,
-            dst_binding: 0,
-            descriptor_count: 1,
-            descriptor_type: vk::DescriptorType::STORAGE_BUFFER,
-            p_buffer_info: info.as_ptr(),
-            ..Default::default()
-        }],
+        &[
+            vk::WriteDescriptorSet {
+                dst_set: set,
+                dst_binding: 0,
+                descriptor_count: 1,
+                descriptor_type: vk::DescriptorType::STORAGE_BUFFER,
+                p_buffer_info: &info[0],
+                ..Default::default()
+            },
+            vk::WriteDescriptorSet {
+                dst_set: set,
+                dst_binding: 1,
+                descriptor_count: 1,
+                descriptor_type: vk::DescriptorType::STORAGE_BUFFER,
+                p_buffer_info: &info[1],
+                ..Default::default()
+            },
+        ],
         &[],
     );
 
@@ -185,6 +227,12 @@ unsafe fn run_gen(
             &vk::PipelineLayoutCreateInfo {
                 set_layout_count: 1,
                 p_set_layouts: &set_layout,
+                push_constant_range_count: 1,
+                p_push_constant_ranges: &vk::PushConstantRange {
+                    stage_flags: vk::ShaderStageFlags::COMPUTE,
+                    offset: 0,
+                    size: 24,
+                },
                 ..Default::default()
             },
             None,
@@ -234,6 +282,13 @@ unsafe fn run_gen(
         .map_err(|e| format!("gen begin: {e:?}"))?;
     device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, pipeline);
     device.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, layout, 0, &[set], &[]);
+    let mut pc = [0u8; 24];
+    for i in 0..4 {
+        pc[i * 4..i * 4 + 4].copy_from_slice(&var_idx[i].to_ne_bytes());
+    }
+    pc[16..20].copy_from_slice(&n_words.to_ne_bytes());
+    pc[20..24].copy_from_slice(&seed.to_ne_bytes());
+    device.cmd_push_constants(cb, layout, vk::ShaderStageFlags::COMPUTE, 0, &pc);
     device.cmd_dispatch(cb, 1, 1, 1);
     device.cmd_pipeline_barrier(
         cb,
