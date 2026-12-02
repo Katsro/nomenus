@@ -429,51 +429,43 @@ pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativePointer(
     id: jint,
     x: jfloat,
     y: jfloat,
-    down: jboolean,
+    action: jint,
 ) {
     let (w, h) = (
         LOGICAL_W.load(Ordering::Relaxed) as f32,
         LOGICAL_H.load(Ordering::Relaxed) as f32,
     );
 
-    // 上升沿：同一个指针的后续 move 不算新按下
-    let fresh = down != 0 && !pointer_known(id);
-
-    if fresh {
-        if !ui::game_input() {
-            // 非 HUD 页：只认按钮，别的一律不喂摇杆
-            if w > 0.0 {
-                ui::click(w, h, x, y);
+    match action {
+        // 按下
+        0 => {
+            if !ui::game_input() {
+                if w > 0.0 {
+                    ui::click(w, h, x, y);
+                }
+                return;
             }
-            return;
+            if w > 0.0 && ui::click(w, h, x, y) {
+                clear_touch();
+                return;
+            }
+            if w > 0.0 {
+                set_pick(scene::pick(x, y, w, h));
+            }
+            touch_apply(id, x, y, true);
         }
-        if w > 0.0 && ui::click(w, h, x, y) {
-            clear_touch();
-            return;
+        // 移动：只在 HUD 页更新已有指针，绝不触发按钮
+        1 => {
+            if ui::game_input() {
+                touch_apply(id, x, y, true);
+            }
         }
-    } else if !ui::game_input() {
-        return;
+        // 抬起
+        2 => {
+            touch_apply(id, x, y, false);
+        }
+        _ => {}
     }
-
-    if fresh && w > 0.0 {
-        set_pick(scene::pick(x, y, w, h));
-    }
-    touch_apply(id, x, y, down != 0);
-}
-
-/// 这个指针是不是已经在跟了。`ACTION_MOVE` 会重复带同一个 id，
-/// 拿它区分「新按下」和「还在拖」——按钮只认前者。
-fn pointer_known(id: i32) -> bool {
-    let sticks = STICKS.lock().unwrap_or_else(|e| e.into_inner());
-    if sticks.iter().any(|s| s.active && s.id == id) {
-        return true;
-    }
-    drop(sticks);
-    TOUCH
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .any(|p| p.id == id)
 }
 
 /// 换页时把摇杆和触点清干净，免得松手事件丢了以后一直亮着。

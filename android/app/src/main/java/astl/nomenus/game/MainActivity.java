@@ -29,8 +29,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ho
     /** 安全区变化：px，top/left/bottom/right。 */
     private static native void nativeSafeAreaChanged(int top, int left, int bottom, int right);
 
-    /** 一根手指按下/移动（down=true）或抬起（down=false）。坐标是 Surface 像素。 */
-    private static native void nativePointer(int id, float x, float y, boolean down);
+    /**
+     * 一根手指的动作。坐标是 Surface 像素。
+     * action：0 = 按下，1 = 移动，2 = 抬起。
+     */
+    private static native void nativePointer(int id, float x, float y, int action);
 
     /** 全部手指丢失（ACTION_CANCEL / 切后台）。 */
     private static native void nativeClearPointers();
@@ -87,18 +90,22 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ho
     private boolean onTouch(View v, MotionEvent e) {
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-            case MotionEvent.ACTION_POINTER_DOWN:
+            case MotionEvent.ACTION_POINTER_DOWN: {
+                final int i = e.getActionIndex();
+                nativePointer(e.getPointerId(i), e.getX(i), e.getY(i), 0);
+                break;
+            }
             case MotionEvent.ACTION_MOVE: {
                 final int n = e.getPointerCount();
                 for (int i = 0; i < n; i++) {
-                    nativePointer(e.getPointerId(i), e.getX(i), e.getY(i), true);
+                    nativePointer(e.getPointerId(i), e.getX(i), e.getY(i), 1);
                 }
                 break;
             }
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_POINTER_UP: {
                 final int i = e.getActionIndex();
-                nativePointer(e.getPointerId(i), e.getX(i), e.getY(i), false);
+                nativePointer(e.getPointerId(i), e.getX(i), e.getY(i), 2);
                 break;
             }
             case MotionEvent.ACTION_CANCEL: {
