@@ -308,7 +308,9 @@ fn build_api(lua: &Lua, api: &Table, sink: &Rc<RefCell<Sink>>) -> Result<(), Str
                 })?;
                 let prog = crate::eval::Program::compile(&src)
                     .map_err(|e| mlua::Error::RuntimeError(format!("terrain: {e}")))?;
-                sink.borrow_mut().terrain = Some(prog);
+                sink.borrow_mut().terrain = Some(prog.clone());
+                // 渲染线程下一帧取走，重算并重画
+                crate::set_terrain(prog);
                 Ok(())
             })
             .map_err(err)?,

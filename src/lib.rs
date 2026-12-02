@@ -52,6 +52,20 @@ const LOG_ERROR: i32 = 6;
 const LOG_RING_CAP: usize = 256;
 static LOG_RING: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
+/// 等待渲染线程取走的地形程序。
+static PENDING_TERRAIN: Mutex<Option<eval::Program>> = Mutex::new(None);
+
+pub fn set_terrain(prog: eval::Program) {
+    *PENDING_TERRAIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(prog);
+}
+
+fn take_terrain() -> Option<eval::Program> {
+    PENDING_TERRAIN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+}
+
 /// 当前选中的格子，打包成 `x | z << 16`，-1 表示没选。
 static PICK: AtomicI32 = AtomicI32::new(-1);
 
@@ -1016,6 +1030,9 @@ struct Renderer {
     quarter_turn: bool,
     /// CPU 侧的世界镜像（现在只有演示那一块）
     demo_chunk: world::Chunk,
+    /// 当前生效的地形程序
+    terrain: eval::Program,
+    mem_props: vk::PhysicalDeviceMemoryProperties,
     want: Option<vk::Extent2D>,
     start: Instant,
     last_frame: Instant,
@@ -1269,7 +1286,9 @@ impl Renderer {
                 chain,
                 gfx,
                 quarter_turn,
-                demo_chunk: world::Chunk::demo(),
+                demo_chunk: world::Chunk::generate(&prog, 0),
+                terrain: prog,
+                mem_props,
                 want: None,
                 start: Instant::now(),
                 last_frame: Instant::now(),
@@ -1298,6 +1317,40 @@ impl Renderer {
                         loge!("重建交换链失败: {e}");
                     }
                 }
+            }
+
+            // 有新的地形程序就重算重画
+            if let Some(prog) = take_terrain() {
+                let var_idx = [prog.var("x"), prog.var("y"), prog.var("z"), prog.var("seed")];
+                self.demo_chunk = world::Chunk::generate(&prog, 0);
+                logi!("terrain updated: {} insts", prog.code.len());
+                match unsafe {
+                    gpu::gen_chunk(
+                        &self.device,
+                        self.queue,
+                        self.cmd_pool,
+                        &self.mem_props,
+                        &prog.encode(),
+                        var_idx,
+                        0,
+                    )
+                } {
+                    Ok(words) => {
+                        let cpu = self.demo_chunk.pack();
+                        let diff = words
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, w)| cpu.get(*i) != Some(*w))
+                            .count();
+                        if diff == 0 {
+                            logi!("terrain gpu == cpu");
+                        } else {
+                            loge!("terrain mismatch: {diff}/{} words", words.len());
+                        }
+                    }
+                    Err(e) => loge!("terrain gen failed: {e}"),
+                }
+                self.terrain = prog;
             }
 
             SCREEN_W.store(self.chain.extent.width as i32, Ordering::Relaxed);
