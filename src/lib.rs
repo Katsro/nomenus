@@ -49,6 +49,26 @@ const LOG_ERROR: i32 = 6;
 const LOG_RING_CAP: usize = 256;
 static LOG_RING: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
+/// 当前选中的格子，打包成 `x | z << 16`，-1 表示没选。
+static PICK: AtomicI32 = AtomicI32::new(-1);
+
+pub fn pick_tile() -> Option<(i32, i32)> {
+    let v = PICK.load(Ordering::Relaxed);
+    if v < 0 {
+        None
+    } else {
+        Some((v & 0xFFFF, (v >> 16) & 0xFFFF))
+    }
+}
+
+pub fn set_pick(t: Option<(i32, i32)>) {
+    let packed = match t {
+        Some((x, z)) => x | (z << 16),
+        None => -1,
+    };
+    PICK.store(packed, Ordering::Relaxed);
+}
+
 /// 本帧的逻辑屏幕尺寸，触摸命中判定要用。
 static LOGICAL_W: AtomicI32 = AtomicI32::new(0);
 static LOGICAL_H: AtomicI32 = AtomicI32::new(0);
@@ -431,6 +451,9 @@ pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativePointer(
         return;
     }
 
+    if down != 0 && w > 0.0 {
+        set_pick(scene::pick(x, y, w, h));
+    }
     touch_apply(id, x, y, down != 0);
 }
 
@@ -1377,6 +1400,21 @@ impl Renderer {
                 scene::draw_chunk(&mut inst, &self.demo_chunk, lw as f32, lh as f32);
             }
             ui::draw(&mut inst, lw as f32, lh as f32);
+
+            if ui::game_input() {
+                let line = match pick_tile() {
+                    Some((x, z)) => format!("PICK {x} {z}"),
+                    None => "PICK - -".to_string(),
+                };
+                push_text(
+                    &mut inst,
+                    &line,
+                    20.0,
+                    lh as f32 - 13.0 * 2.0 - 16.0,
+                    2.0,
+                    [1.0, 0.95, 0.4, 1.0],
+                );
+            }
 
             inst.truncate(MAX_INSTANCES);
             let count = inst.len() as u32;

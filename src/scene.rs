@@ -45,11 +45,26 @@ fn lift(c: [f32; 4], k: f32) -> [f32; 4] {
     ]
 }
 
+/// 屏幕点 → 世界格（只算地面层，不考虑高度）。
+pub fn pick(sx: f32, sy: f32, w: f32, h: f32) -> Option<(i32, i32)> {
+    let (ox, oy) = origin(w, h);
+    let x = ((sx - ox) / TILE).floor();
+    let z = ((sy - oy) / TILE).floor();
+    if (0.0..SIDE as f32).contains(&x) && (0.0..SIDE as f32).contains(&z) {
+        Some((x as i32, z as i32))
+    } else {
+        None
+    }
+}
+
+fn origin(w: f32, h: f32) -> (f32, f32) {
+    let half = SIDE as f32 * 0.5;
+    (w * 0.5 - half * TILE, h * 0.5 - half * TILE)
+}
+
 /// 画出整块。相机固定在世界原点那一块的中心。
 pub fn draw_chunk(inst: &mut Vec<[f32; 12]>, chunk: &Chunk, w: f32, h: f32) {
-    let half = SIDE as f32 * 0.5;
-    let ox = w * 0.5 - half * TILE;
-    let oy = h * 0.5 - half * TILE;
+    let (ox, oy) = origin(w, h);
 
     // 地面层：y = 0 是玩法层
     for z in 0..SIDE {
@@ -61,6 +76,17 @@ pub fn draw_chunk(inst: &mut Vec<[f32; 12]>, chunk: &Chunk, w: f32, h: f32) {
                 rect(inst, px, py, TILE, TILE, color_of(v));
             }
         }
+    }
+
+    // 选中的格子：四条边亮起来，方便肉眼核对拾取对不对
+    if let Some((px, pz)) = crate::pick_tile() {
+        let x = ox + px as f32 * TILE;
+        let y = oy + pz as f32 * TILE;
+        let c = [1.0, 0.95, 0.4, 1.0];
+        rect(inst, x, y, TILE, 2.0, c);
+        rect(inst, x, y + TILE - 2.0, TILE, 2.0, c);
+        rect(inst, x, y, 2.0, TILE, c);
+        rect(inst, x + TILE - 2.0, y, 2.0, TILE, c);
     }
 
     // 高处：从高到低画，低层盖住高层，形成简单的前后关系
