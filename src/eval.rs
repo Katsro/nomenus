@@ -6,6 +6,22 @@
 //! 现在支持：常量、变量（x / y / z / seed 或自定义）、四则、比较、逻辑、三目 `?:`。
 
 /// 判别值与 `shaders/gen.comp` 里的常量一一对应，**顺序不能改**。
+///
+/// 两边各有一份解释器（Rust 与 GLSL），改任何算子都要同步：
+///
+/// ```text
+/// 判别值  Rust        GLSL 常量    栈效应
+/// 0       Lit         OP_LIT      → v
+/// 1       Var         OP_VAR      → v
+/// 2..6    Add..Mod    OP_ADD..    a b → a op b
+/// 7/8     Min/Max     OP_MIN/MAX  a b → min/max
+/// 9/18    Neg/Not     OP_NEG/NOT  a → 一元
+/// 10..15  Lt..Ne      OP_LT..NE   a b → 0/1
+/// 16/17   And/Or      OP_AND/OR   a b → 0/1
+/// 19      Select      OP_SELECT   cond then else → then/else
+/// ```
+///
+/// 曾经出过的错：Select 的弹栈序（else 被当条件）在 Rust 修了、GLSL 没同步。
 #[repr(u32)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Op {
