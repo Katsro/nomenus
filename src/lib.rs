@@ -52,14 +52,21 @@ const LOG_ERROR: i32 = 6;
 const LOG_RING_CAP: usize = 256;
 static LOG_RING: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
-/// 等待渲染线程取走的地形程序。
-static PENDING_TERRAIN: Mutex<Option<eval::Program>> = Mutex::new(None);
+/// 地形程序与它算出来的区块。
+///
+/// 注册时**当场在调用线程算好**，渲染线程下一帧取走即可。这样即使帧循环停了
+/// （切后台销毁了 surface），规则也不会丢；恢复后直接画新的。
+static PENDING_TERRAIN: Mutex<Option<(eval::Program, world::Chunk)>> = Mutex::new(None);
+
+/// 帧计数，用来判断渲染线程是否还在跑。
+static FRAMES: AtomicI32 = AtomicI32::new(0);
 
 pub fn set_terrain(prog: eval::Program) {
-    *PENDING_TERRAIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(prog);
+    let chunk = world::Chunk::generate(&prog, 0);
+    *PENDING_TERRAIN.lock().unwrap_or_else(|e| e.into_inner()) = Some((prog, chunk));
 }
 
-fn take_terrain() -> Option<eval::Program> {
+fn take_terrain() -> Option<(eval::Program, world::Chunk)> {
     PENDING_TERRAIN
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -1319,10 +1326,16 @@ impl Renderer {
                 }
             }
 
-            // 有新的地形程序就重算重画
-            if let Some(prog) = take_terrain() {
+            // 帧心跳：每 300 帧一行，用来确认渲染线程还活着
+            let n = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+            if n % 300 == 0 {
+                logi!("frame {n}, fps {:.0}", self.fps);
+            }
+
+            // 有新的地形程序就换上
+            if let Some((prog, chunk)) = take_terrain() {
                 let var_idx = [prog.var("x"), prog.var("y"), prog.var("z"), prog.var("seed")];
-                self.demo_chunk = world::Chunk::generate(&prog, 0);
+                self.demo_chunk = chunk;
                 let enc = prog.encode();
                 logi!(
                     "terrain updated: {} insts, {} words, [0]={:08x} [1]={:08x}",
