@@ -60,13 +60,22 @@ fn buttons(w: f32, h: f32) -> Vec<Btn> {
     let bh = (h * 0.11).clamp(56.0, 96.0);
     let cx = (w - bw) * 0.5;
     match page() {
-        Page::Main => vec![Btn {
-            x: cx,
-            y: h * 0.58,
-            w: bw,
-            h: bh,
-            label: "START",
-        }],
+        Page::Main => vec![
+            Btn {
+                x: cx,
+                y: h * 0.56,
+                w: bw,
+                h: bh,
+                label: "START",
+            },
+            Btn {
+                x: cx,
+                y: h * 0.56 + bh * 1.35,
+                w: bw,
+                h: bh * 0.8,
+                label: "DEBUG",
+            },
+        ],
         Page::Pause => vec![
             Btn {
                 x: cx,
@@ -101,6 +110,9 @@ pub fn click(w: f32, h: f32, x: f32, y: f32) -> bool {
         }
         match (page(), i) {
             (Page::Main, 0) => set_page(Page::Hud),
+            (Page::Main, 1) => {
+                crate::debug::next_mode();
+            }
             (Page::Hud, 0) => set_page(Page::Pause),
             (Page::Pause, 0) => set_page(Page::Hud),
             (Page::Pause, 1) => set_page(Page::Main),
@@ -160,6 +172,19 @@ pub fn draw(inst: &mut Vec<[f32; 12]>, w: f32, h: f32) {
                 h * 0.30,
                 ts,
                 [0.94, 0.95, 0.98, 1.0],
+            );
+
+            // 当前视图模式，放在按钮下面
+            let mode = crate::debug::name();
+            let ms = 2.0;
+            let mw = mode.len() as f32 * 6.0 * ms;
+            push_text(
+                inst,
+                mode,
+                (w - mw) * 0.5,
+                h * 0.56 + (h * 0.11).clamp(56.0, 96.0) * 2.4,
+                ms,
+                [0.55, 0.75, 0.95, 1.0],
             );
 
             for b in buttons(w, h) {

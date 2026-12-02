@@ -6,9 +6,9 @@
 use crate::world::{Chunk, SIDE};
 
 /// 一格在屏幕上占多少逻辑像素。
-const TILE: f32 = 28.0;
+pub const TILE: f32 = 28.0;
 /// 每升高一格，屏幕上往上挪多少像素（俯视下的假高度）。
-const RISE: f32 = 14.0;
+pub const RISE: f32 = 14.0;
 
 fn rect(inst: &mut Vec<[f32; 12]>, x: f32, y: f32, w: f32, h: f32, c: [f32; 4]) {
     inst.push([
@@ -57,7 +57,7 @@ pub fn pick(sx: f32, sy: f32, w: f32, h: f32) -> Option<(i32, i32)> {
     }
 }
 
-fn origin(w: f32, h: f32) -> (f32, f32) {
+pub fn origin(w: f32, h: f32) -> (f32, f32) {
     let half = SIDE as f32 * 0.5;
     (w * 0.5 - half * TILE, h * 0.5 - half * TILE)
 }
@@ -67,13 +67,15 @@ pub fn draw_chunk(inst: &mut Vec<[f32; 12]>, chunk: &Chunk, w: f32, h: f32) {
     let (ox, oy) = origin(w, h);
 
     // 地面层：y = 0 是玩法层
-    for z in 0..SIDE {
-        for x in 0..SIDE {
-            let v = chunk.get(x, 0, z);
-            if v != 0 {
-                let px = ox + x as f32 * TILE;
-                let py = oy + z as f32 * TILE;
-                rect(inst, px, py, TILE, TILE, color_of(v));
+    if crate::debug::want_ground() {
+        for z in 0..SIDE {
+            for x in 0..SIDE {
+                let v = chunk.get(x, 0, z);
+                if v != 0 {
+                    let px = ox + x as f32 * TILE;
+                    let py = oy + z as f32 * TILE;
+                    rect(inst, px, py, TILE, TILE, color_of(v));
+                }
             }
         }
     }
@@ -90,19 +92,23 @@ pub fn draw_chunk(inst: &mut Vec<[f32; 12]>, chunk: &Chunk, w: f32, h: f32) {
     }
 
     // 高处：从高到低画，低层盖住高层，形成简单的前后关系
-    for y in (1..SIDE).rev() {
-        for z in 0..SIDE {
-            for x in 0..SIDE {
-                let v = chunk.get(x, y, z);
-                if v == 0 {
-                    continue;
+    if crate::debug::want_height() {
+        for y in (1..SIDE).rev() {
+            for z in 0..SIDE {
+                for x in 0..SIDE {
+                    let v = chunk.get(x, y, z);
+                    if v == 0 {
+                        continue;
+                    }
+                    let px = ox + x as f32 * TILE;
+                    let py = oy + z as f32 * TILE - y as f32 * RISE;
+                    // 越高的部分越亮，制造一点体积感
+                    let k = 1.0 + (y as f32) * 0.08;
+                    rect(inst, px, py, TILE, TILE, lift(color_of(v), k));
                 }
-                let px = ox + x as f32 * TILE;
-                let py = oy + z as f32 * TILE - y as f32 * RISE;
-                // 越高的部分越亮，制造一点体积感
-                let k = 1.0 + (y as f32) * 0.08;
-                rect(inst, px, py, TILE, TILE, lift(color_of(v), k));
             }
         }
     }
+
+    crate::debug::overlay(inst, (ox, oy), TILE, RISE);
 }

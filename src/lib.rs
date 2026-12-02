@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 mod cozette;
 mod gpu;
 mod lua_host;
+mod debug;
 mod scene;
 mod ui;
 mod world;
