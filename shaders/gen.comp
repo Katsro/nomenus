@@ -70,10 +70,11 @@ int eval_at(int x, int y, int z) {
         } else if (op == OP_NOT) {
             st[sp - 1] = st[sp - 1] == 0 ? 1 : 0;
         } else if (op == OP_SELECT) {
-            const int c = st[--sp];
-            const int b = st[--sp];
-            const int a = st[--sp];
-            st[sp++] = c != 0 ? a : b;
+            // 栈序与 Rust 侧 eval.rs 一致：cond, then, else —— 从顶往下弹
+            const int else_v = st[--sp];
+            const int then_v = st[--sp];
+            const int cond = st[--sp];
+            st[sp++] = cond != 0 ? then_v : else_v;
         } else {
             const int b = st[--sp];
             const int a = st[--sp];
