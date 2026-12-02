@@ -1323,7 +1323,14 @@ impl Renderer {
             if let Some(prog) = take_terrain() {
                 let var_idx = [prog.var("x"), prog.var("y"), prog.var("z"), prog.var("seed")];
                 self.demo_chunk = world::Chunk::generate(&prog, 0);
-                logi!("terrain updated: {} insts", prog.code.len());
+                let enc = prog.encode();
+                logi!(
+                    "terrain updated: {} insts, {} words, [0]={:08x} [1]={:08x}",
+                    prog.code.len(),
+                    enc.len(),
+                    enc.first().copied().unwrap_or(0),
+                    enc.get(1).copied().unwrap_or(0)
+                );
                 match unsafe {
                     gpu::gen_chunk(
                         &self.device,
@@ -1345,7 +1352,15 @@ impl Renderer {
                         if diff == 0 {
                             logi!("terrain gpu == cpu");
                         } else {
-                            loge!("terrain mismatch: {diff}/{} words", words.len());
+                            let at = (0..words.len())
+                                .find(|i| cpu.get(*i) != Some(words[*i]))
+                                .unwrap_or(0);
+                            loge!(
+                                "terrain mismatch: {diff}/{} words, first at {at}: gpu {:08x} cpu {:08x}",
+                                words.len(),
+                                words[at],
+                                cpu.get(at).copied().unwrap_or(0)
+                            );
                         }
                     }
                     Err(e) => loge!("terrain gen failed: {e}"),
