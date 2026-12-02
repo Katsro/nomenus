@@ -1353,7 +1353,7 @@ impl Renderer {
                             logi!("terrain gpu == cpu");
                         } else {
                             let at = (0..words.len())
-                                .find(|i| cpu.get(*i) != Some(words[*i]))
+                                .find(|i| cpu.get(*i) != Some(&words[*i]))
                                 .unwrap_or(0);
                             loge!(
                                 "terrain mismatch: {diff}/{} words, first at {at}: gpu {:08x} cpu {:08x}",
