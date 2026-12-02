@@ -65,6 +65,7 @@ pub fn node_child(n: u32, b: u32, k: u32) -> u32 {
 /// ```
 ///
 /// 整块同质时不占槽，只用一个头字表达。
+#[derive(Clone)]
 pub struct Chunk {
     /// 槽号 = 叶号 >> 1，共 4096 个。
     slots: Box<[u16; CELLS]>,

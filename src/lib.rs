@@ -52,11 +52,12 @@ const LOG_ERROR: i32 = 6;
 const LOG_RING_CAP: usize = 256;
 static LOG_RING: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
-/// 地形程序与它算出来的区块。
+/// 当前地形：程序 + 算好的区块 + 版本号。
 ///
-/// 注册时**当场在调用线程算好**，渲染线程下一帧取走即可。这样即使帧循环停了
-/// （切后台销毁了 surface），规则也不会丢；恢复后直接画新的。
-static PENDING_TERRAIN: Mutex<Option<(eval::Program, world::Chunk)>> = Mutex::new(None);
+/// 注册时**当场在调用线程算好**并写在这里；渲染线程每帧比版本号，变了就换上。
+/// 这样帧循环停过（切后台销毁 surface）也不丢——重新起来读到的就是最新那版。
+static CURRENT_TERRAIN: Mutex<Option<(eval::Program, world::Chunk)>> = Mutex::new(None);
+static TERRAIN_VER: AtomicI32 = AtomicI32::new(0);
 
 /// 帧计数，用来判断渲染线程是否还在跑。
 static FRAMES: AtomicI32 = AtomicI32::new(0);
@@ -81,14 +82,22 @@ pub fn set_terrain(prog: eval::Program) {
             w[0], w[1]
         ),
     );
-    *PENDING_TERRAIN.lock().unwrap_or_else(|e| e.into_inner()) = Some((prog, chunk));
+    *CURRENT_TERRAIN.lock().unwrap_or_else(|e| e.into_inner()) = Some((prog, chunk));
+    TERRAIN_VER.fetch_add(1, Ordering::Relaxed);
 }
 
-fn take_terrain() -> Option<(eval::Program, world::Chunk)> {
-    PENDING_TERRAIN
+/// 版本变了就取一份新的（顺便拿到程序）。
+fn take_terrain(seen: i32) -> Option<(i32, eval::Program, world::Chunk)> {
+    let v = TERRAIN_VER.load(Ordering::Relaxed);
+    if v == seen {
+        return None;
+    }
+    let cur = CURRENT_TERRAIN
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .take()
+        .as_ref()
+        .map(|(p, c)| (p.clone(), c.clone()));
+    cur.map(|(p, c)| (v, p, c))
 }
 
 /// 当前选中的格子，打包成 `x | z << 16`，-1 表示没选。
@@ -1057,6 +1066,8 @@ struct Renderer {
     demo_chunk: world::Chunk,
     /// 当前生效的地形程序
     terrain: eval::Program,
+    /// 已经吃进的版本号
+    terrain_ver: i32,
     mem_props: vk::PhysicalDeviceMemoryProperties,
     want: Option<vk::Extent2D>,
     start: Instant,
@@ -1313,6 +1324,7 @@ impl Renderer {
                 quarter_turn,
                 demo_chunk: world::Chunk::generate(&prog, 0),
                 terrain: prog,
+                terrain_ver: TERRAIN_VER.load(Ordering::Relaxed),
                 mem_props,
                 want: None,
                 start: Instant::now(),
@@ -1350,8 +1362,9 @@ impl Renderer {
                 logi!("frame {n}, fps {:.0}", self.fps);
             }
 
-            // 有新的地形程序就换上
-            if let Some((prog, chunk)) = take_terrain() {
+            // 地形换过版本就换上
+            if let Some((ver, prog, chunk)) = take_terrain(self.terrain_ver) {
+                self.terrain_ver = ver;
                 let var_idx = [prog.var("x"), prog.var("y"), prog.var("z"), prog.var("seed")];
                 self.demo_chunk = chunk;
                 let enc = prog.encode();
