@@ -142,11 +142,6 @@ impl Chunk {
         if self.is_uniform() {
             return;
         }
-        if self.slots.iter().all(|v| v & CELL_LEAF == 0) {
-            self.head = 0x8000_0000;
-            self.slots.fill(0);
-            return;
-        }
         for l in 0..4u32 {
             let b = 1u32 << (3 * l + 3);
             let count = CELLS as u32 / b;
@@ -154,10 +149,11 @@ impl Chunk {
                 self.set_skip(b + j * 2 * b, b);
             }
         }
+        // 头字只是 RAM 侧的缓存：槽里保留带同质位的完整表示，
+        // 这样 `pack()` 与 GPU 写出的 2048 字逐字一致。
         let root = self.slots[(4096 >> 1) as usize];
         if root & CELL_SKIP != 0 {
             self.head = 0x8000_0000 | (root & CELL_LEAF) as u32;
-            self.slots.fill(0);
         }
     }
 }
@@ -217,17 +213,8 @@ impl Chunk {
     /// 落堆后的 2048 字。同质块按头字展开。
     pub fn pack(&self) -> Vec<u32> {
         let mut out = vec![0u32; CELLS / 2];
-        let mine = if self.is_uniform() {
-            Some((self.head & CELL_LEAF as u32) as u16)
-        } else {
-            None
-        };
         for (i, w) in out.iter_mut().enumerate() {
-            let (a, b) = match mine {
-                Some(v) => (v, v),
-                None => (self.slots[2 * i], self.slots[2 * i + 1]),
-            };
-            *w = a as u32 | ((b as u32) << 16);
+            *w = self.slots[2 * i] as u32 | ((self.slots[2 * i + 1] as u32) << 16);
         }
         out
     }
