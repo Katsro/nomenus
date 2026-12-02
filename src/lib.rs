@@ -50,6 +50,10 @@ const LOG_ERROR: i32 = 6;
 const LOG_RING_CAP: usize = 256;
 static LOG_RING: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
+/// 被 UI 捕获的指针 id，-1 表示没有。
+/// 按下被按钮吃掉后，这根手指的后续移动与抬起不再进游戏。
+static UI_CAPTURE: AtomicI32 = AtomicI32::new(-1);
+
 /// 当前选中的格子，打包成 `x | z << 16`，-1 表示没选。
 static PICK: AtomicI32 = AtomicI32::new(-1);
 
@@ -446,6 +450,7 @@ pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativePointer(
                 return;
             }
             if w > 0.0 && ui::press(w, h, x, y) {
+                UI_CAPTURE.store(id, Ordering::Relaxed);
                 clear_touch();
                 return;
             }
@@ -459,13 +464,17 @@ pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativePointer(
             if w > 0.0 {
                 ui::hover(w, h, x, y);
             }
-            if ui::game_input() {
+            if ui::game_input() && UI_CAPTURE.load(Ordering::Relaxed) != id {
                 touch_apply(id, x, y, true);
             }
         }
         // 抬起：落在按下时选中的同一个按钮才触发
         2 => {
-            if w > 0.0 && ui::release(w, h, x, y) {
+            if UI_CAPTURE.load(Ordering::Relaxed) == id {
+                UI_CAPTURE.store(-1, Ordering::Relaxed);
+                if w > 0.0 {
+                    ui::release(w, h, x, y);
+                }
                 clear_touch();
                 return;
             }
@@ -491,6 +500,7 @@ pub extern "system" fn Java_astl_nomenus_game_MainActivity_nativeClearPointers(
 ) {
     clear_touch();
     ui::cancel();
+    UI_CAPTURE.store(-1, Ordering::Relaxed);
 }
 
 /// 取走环形缓冲。取走即清空 —— 重复取不会拿到重复行。
