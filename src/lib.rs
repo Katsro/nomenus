@@ -1356,9 +1356,10 @@ impl Renderer {
                 self.demo_chunk = chunk;
                 let enc = prog.encode();
                 logi!(
-                    "terrain updated: {} insts, {} words, [0]={:08x} [1]={:08x}",
+                    "terrain updated: {} insts, {} words, vars {:?}, [0]={:08x} [1]={:08x}",
                     prog.code.len(),
                     enc.len(),
+                    var_idx,
                     enc.first().copied().unwrap_or(0),
                     enc.get(1).copied().unwrap_or(0)
                 );
