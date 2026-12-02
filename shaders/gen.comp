@@ -163,7 +163,11 @@ void main() {
         }
     }
 
-    for (uint i = 0u; i < 2048u; ++i) {
+    for (uint i = 0u; i < 2045u; ++i) {
         out_chunk.words[i] = gv[2u * i] | (gv[2u * i + 1u] << 16u);
     }
+    // 回写收到的参数，供 CPU 侧核对（这三字不参与比对）
+    out_chunk.words[2045] = pc.n_words;
+    out_chunk.words[2046] = uint(pc.var_idx.x);
+    out_chunk.words[2047] = uint(pc.var_idx.y);
 }
